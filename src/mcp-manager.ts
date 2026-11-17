@@ -1,7 +1,7 @@
 import { watch as fsWatch } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Tool } from '@noetaris/harness-types'
-import { MCPClient, type MCPClientOptions, type MCPStdioParams } from './mcp-client.js'
+import { MCPClient, MCPToolNotFoundError, type MCPCallToolResult, type MCPClientOptions, type MCPStdioParams } from './mcp-client.js'
 import { loadMCPConfig } from './mcp-config-loader.js'
 
 export interface MCPManagerOptions {
@@ -53,6 +53,12 @@ export class MCPManager {
     this.options = options
   }
 
+  /**
+   * The tools of all clients in one list. When two clients list the same
+   * name, the tool of the later client is returned.
+   *
+   * @throws MCPNotConnectedError when a client of the pool is disconnected.
+   */
   tools(): Tool[] {
     const map = new Map<string, Tool>()
     for (const client of this.clients) {
@@ -61,6 +67,36 @@ export class MCPManager {
       }
     }
     return [...map.values()]
+  }
+
+  /**
+   * Calls a tool on the server that owns it.
+   *
+   * `name` is the full name as returned by `tools()`, so the `name` of a
+   * model's tool call can be passed as it is. The bare name of a tool on a
+   * client with a prefix is not accepted here: it may exist on several
+   * servers. When two clients list the same full name, the later client gets
+   * the call, the one whose tool `tools()` returns.
+   *
+   * A name that no client lists makes the manager list the tools of every
+   * client once more before it gives up.
+   *
+   * Resolves and rejects like `MCPClient.callTool()` of the owning client.
+   *
+   * @throws MCPToolNotFoundError when no client lists a tool of that name.
+   * @throws MCPNotConnectedError when a client of the pool is disconnected.
+   */
+  async callTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<MCPCallToolResult> {
+    let owner = this.ownerOf(params.name)
+    if (owner === undefined) {
+      // a server that cannot be listed now does not own the name either
+      await Promise.allSettled(this.clients.map(c => c.discover()))
+      owner = this.ownerOf(params.name)
+    }
+    if (owner === undefined) {
+      throw new MCPToolNotFoundError(params.name)
+    }
+    return owner.callTool(params)
   }
 
   async addServer(params: MCPHttpParams | MCPStdioParams): Promise<void> {
@@ -81,8 +117,9 @@ export class MCPManager {
     }
     // noUncheckedIndexedAccess: index is validated above so the value is defined
     const client = this.clients[index]!
-    await client.disconnect()
+    // out of the pool first: tools() and callTool() for the other servers keep working while this one closes
     this.clients.splice(index, 1)
+    await client.disconnect()
   }
 
   bindObserver(_observer: LocalObserver): void {
@@ -192,6 +229,15 @@ export class MCPManager {
     const manager = new MCPManager([])
     await manager.loadConfig(path)
     return manager
+  }
+
+  /** The client whose tool `tools()` returns under `name`: the last one that lists it. */
+  private ownerOf(name: string): MCPClient | undefined {
+    let owner: MCPClient | undefined
+    for (const client of this.clients) {
+      if (client.tools().some(t => t.name === name)) owner = client
+    }
+    return owner
   }
 
   private shouldRediscover(client: MCPClient): boolean {

@@ -1,4 +1,4 @@
-export { MCPClient, MCPNotConnectedError } from "./mcp-client.js"
+export { MCPClient, MCPNotConnectedError, MCPToolNotFoundError } from "./mcp-client.js"
 export type { MCPClientOptions, MCPStdioParams, MCPCallToolResult } from "./mcp-client.js"
 export { MCPManager, MCPServerNotFoundError } from "./mcp-manager.js"
 export type { MCPManagerOptions, MCPHttpParams, MCPWatchOptions } from "./mcp-manager.js"

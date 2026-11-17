@@ -346,7 +346,7 @@ describe('MCPManager', () => {
 
   describe('removeServer() — disconnect ordering', () => {
 
-    it('awaits disconnect completion before resolving and before client is removed from tools()', async () => {
+    it('removes the client from tools() at once and resolves only after disconnect completes', async () => {
       // arrange
       let resolveDisconnect!: () => void
       const disconnectPromise = new Promise<void>(res => { resolveDisconnect = res })
@@ -359,8 +359,11 @@ describe('MCPManager', () => {
 
       // act
       const removePromise = manager.removeServer('http://s1')
+      let settled = false
+      void removePromise.then(() => { settled = true })
       await Promise.resolve()
-      expect(manager.tools()).toHaveLength(1)
+      expect(manager.tools()).toEqual([])
+      expect(settled).toBe(false)
       resolveDisconnect()
       await removePromise
 
