@@ -128,6 +128,24 @@ function listedToolName(options: MCPClientOptions, name: string): string {
   return `${full.slice(0, MAX_PREFIXED_NAME_LENGTH - NAME_HASH_LENGTH - 1)}_${hash}`
 }
 
+/** What a factory was given to reach the server, beyond the URL or the command. */
+export interface MCPConnectionDetails {
+  headers?: Record<string, string>
+  args?: string[]
+  env?: Record<string, string>
+}
+
+const connectionDetails = new WeakMap<MCPClient, MCPConnectionDetails>()
+
+/**
+ * The headers (HTTP) or the arguments and environment (stdio) a client was
+ * created with. Kept apart from the client so that they do not show on it:
+ * headers and environment often hold secrets.
+ */
+export function connectionDetailsOf(client: MCPClient): MCPConnectionDetails | undefined {
+  return connectionDetails.get(client)
+}
+
 export class MCPClient {
   readonly url: string | undefined
   readonly command: string | undefined
@@ -157,26 +175,53 @@ export class MCPClient {
     this.sdk = new Client({ name: "@noetaris/harness-mcp", version: "0.1.0" })
   }
 
+  /**
+   * Connects to an MCP server over Streamable HTTP and lists its tools.
+   *
+   * When the first tool listing fails, the connection is closed before the
+   * returned promise rejects; it rejects with the error of the listing.
+   */
   static async fromHttp(url: string, options: MCPClientOptions & { headers?: Record<string, string> } = {}): Promise<MCPClient> {
     const { headers, ...baseOptions } = options
     const client = new MCPClient("http", baseOptions, url, undefined)
+    // copies: what the caller does with its objects later does not change what the client was created with
+    connectionDetails.set(client, headers !== undefined ? { headers: { ...headers } } : {})
     const transport = new StreamableHTTPClientTransport(
       new URL(url),
       headers !== undefined ? { requestInit: { headers } } : undefined,
     )
     await client.sdk.connect(transport as Transport) // as: StreamableHTTPClientTransport implements Transport but the SDK typings don't extend the base interface directly
-    await client.discover()
+    await client.firstDiscover()
     return client
   }
 
+  /**
+   * Launches `command` as a child process, connects to it over stdio and lists
+   * its tools.
+   *
+   * When the first tool listing fails, the connection is closed and the child
+   * process has ended before the returned promise rejects; it rejects with the
+   * error of the listing.
+   */
   static async fromStdio(params: MCPStdioParams): Promise<MCPClient> {
     const { command, args, env, ...options } = params
     const client = new MCPClient("stdio", options, undefined, command)
+    connectionDetails.set(client, { ...(args !== undefined && { args: [...args] }), ...(env !== undefined && { env: { ...env } }) })
     const stdioParams = { command, ...(args !== undefined && { args }), ...(env !== undefined && { env }) }
     const transport = new StdioClientTransport(stdioParams)
     await client.sdk.connect(transport as Transport) // as: StdioClientTransport implements Transport but the SDK typings don't extend the base interface directly
-    await client.discover()
+    await client.firstDiscover()
     return client
+  }
+
+  /** The tool listing of a factory: a client that is not returned must not stay connected. */
+  private async firstDiscover(): Promise<void> {
+    try {
+      await this.discover()
+    } catch (err) {
+      await this.disconnect().catch(() => { /* the caller gets the error of the listing */ })
+      throw err
+    }
   }
 
   /**

@@ -819,3 +819,32 @@ describe('loadMCPConfig', () => {
   })
 
 })
+
+describe('loadMCPConfig — fresh loads with two copies of the package in one process', () => {
+
+  it('reads the file again in the second copy, also when the first copy made the same number of fresh loads', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'harness-mcp-copies-'))
+    const configPath = join(dir, 'mcp.config.mjs')
+    try {
+      vi.resetModules()
+      const firstCopy = await import('./mcp-config-loader.js')
+      vi.resetModules()
+      const secondCopy = await import('./mcp-config-loader.js')
+      expect(secondCopy.loadMCPConfig).not.toBe(firstCopy.loadMCPConfig)
+
+      writeFileSync(configPath, `export default { servers: [{ url: 'http://one' }] }\n`)
+      const first = await firstCopy.loadMCPConfig(configPath, { fresh: true })
+      writeFileSync(configPath, `export default { servers: [{ url: 'http://two' }] }\n`)
+      const second = await secondCopy.loadMCPConfig(configPath, { fresh: true })
+
+      expect(first).toEqual([{ url: 'http://one' }])
+      expect(second).toEqual([{ url: 'http://two' }])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+})

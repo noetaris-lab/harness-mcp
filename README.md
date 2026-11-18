@@ -137,6 +137,8 @@ const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
 | `headers` | `Record<string, string>` | HTTP headers sent with every request to the server, for example `Authorization`. HTTP only. |
 | `rediscover` | `"per-session"` | Marks the client for [`manager.bindObserver()`](#managerbindobserverobserver-void), which lists its tools again. Nothing happens by itself, and nothing for a client that is not in an `MCPManager`. Omit for a tool list that is read once. |
 
+Rejects with the error of the connection, or of the first tool listing (for example `MCPToolNameCollisionError`). When the tool listing fails, the connection is closed before the promise rejects; an error of closing is dropped, so the caller gets the error of the listing.
+
 #### `MCPClient.fromStdio(params): Promise<MCPClient>`
 
 Launches a subprocess and connects to it over stdio.
@@ -158,6 +160,8 @@ const client = await MCPClient.fromStdio({
 | `prefix` | `string` | Tool name prefix (same as HTTP). |
 | `prefixSeparator` | `string` | Separator between prefix and tool name (same as HTTP). |
 | `rediscover` | `"per-session"` | Marks the client for `manager.bindObserver()` (same as HTTP). |
+
+Rejects like `MCPClient.fromHttp()`. When the first tool listing fails, the connection is closed and the child process has ended before the promise rejects.
 
 #### `client.tools(): Tool[]`
 
@@ -239,9 +243,11 @@ await manager.addServer({ url: 'http://localhost:3200/mcp', prefix: 'tools' })
 await manager.addServer({ command: 'my-mcp-server', prefix: 'local', prefixSeparator: '-' })
 ```
 
+Rejects like the factory of `MCPClient`. The pool is then as it was, and no connection to the server is left open.
+
 #### `manager.removeServer(key): Promise<void>`
 
-Removes a server by its URL (HTTP) or command (stdio) and disconnects it. The server leaves the pool before its connection is closed, so `tools()` and `callTool()` for the other servers keep working meanwhile; it stays out of the pool also when closing fails. Throws `MCPServerNotFoundError` if no server matches the key.
+Removes a server by its URL (HTTP) or command (stdio) and disconnects it. When several servers of the pool have that URL or command (two stdio servers started with `npx`, for example), the first one in the pool is removed; call again for the next one. The server leaves the pool before its connection is closed, so `tools()` and `callTool()` for the other servers keep working meanwhile; it stays out of the pool also when closing fails. Throws `MCPServerNotFoundError` if no server matches the key.
 
 ```typescript
 await manager.removeServer('http://localhost:3200/mcp')
@@ -252,7 +258,7 @@ await manager.removeServer('my-mcp-server')
 
 Loads server definitions from a config file and adds each as a new server, one after the other in file order. See [Config File Format](#config-file-format) below.
 
-Rejects with `MCPConfigParseError` or `MCPConfigExtensionError` for a file that can not be used (nothing is added), and with the error of the connection when a server can not be reached: the servers before it in the file stay in the pool, the ones after it are not added.
+Rejects with `MCPConfigParseError` or `MCPConfigExtensionError` for a file that can not be used (nothing is added), and with the error of the connection when a server fails to connect: the servers before it in the file stay in the pool, connected; the failed one and the ones after it are not added. Take them out with `removeServer()`, or use [`MCPManager.fromConfig()`](#mcpmanagerfromconfigpath-promisemcpmanager), which leaves nothing open when it rejects.
 
 #### `manager.watch(path, options?): Promise<() => Promise<void>>`
 
@@ -268,10 +274,16 @@ await stopWatching()
 ```
 
 - `watch()` does not load the file when it is called: the first reload comes with the first change. Load the file first with `loadConfig()` or `MCPManager.fromConfig()`. It rejects when the file does not exist.
-- A reload compares the file with the whole pool, by URL (HTTP) or command (stdio). It adds the servers that are new in the file and removes every server of the pool that is not in the file, also one that came from the constructor or from `addServer()`.
-- A server that is still in the file is connected again only when its tool names change: a different `prefix`, or a different `prefixSeparator` on a server with a prefix. A change of `headers`, `args`, `env` or `rediscover` alone is not applied.
-- Errors of a reload go to `onError`; without it they are dropped. A file that can not be read or is not valid leaves the pool as it was. If a reload fails to add a new server, previously added servers from that reload batch are rolled back before `onError` is called. When the file watcher itself fails, `onError` gets the error and watching ends.
-- Use a `.json` file. A `.ts`, `.js` or `.mjs` config is a module, and Node loads a module once per process: a reload gets the content the file had when it was first loaded, so later changes are not seen.
+- A reload compares the file with the whole pool. A server of the file and a client of the pool are the same when these fields are equal: `url` and `headers` (HTTP), or `command`, `args` and `env` (stdio), and the fields that make the tool names: `prefix`, and `prefixSeparator` on a server with a prefix. Two stdio servers with the same command and different `args` are two servers. `args` are compared in order; `headers` and `env` by their keys and values; a missing field equals an empty one.
+- A reload connects the servers of the file that no client of the pool equals, and removes every client of the pool that no server of the file equals, also one that came from the constructor or from `addServer()`. So a change of any of the fields above replaces that server: the new connection is made first, the old one is closed after. A change of `rediscover` alone is not applied. A file that lists the same server twice gets two clients, as with `loadConfig()`.
+- A reload is all or nothing. It first connects the servers to add, outside the pool. Only when all of them are connected does the pool change, in one step: `tools()` and `callTool()` see the pool of before the reload or the pool of after it, never a part of each. The servers that left the pool are disconnected after that; a call that is still running on one of them fails with the error of the closed connection.
+- Errors of a reload go to `onError`; without it they are dropped. A reload that fails changes nothing: when the file can not be read or is not valid, or a server fails to connect, the servers this reload connected are disconnected again and the pool keeps the clients it had, still connected. The next change of the file starts a new reload.
+- When disconnecting a server that left the pool fails, `onError` gets the error; the pool is the new one all the same, and the other servers that left are still disconnected.
+- Reloads of one manager run one after the other. Changes of the file while a reload is running lead to one more reload after it, with the content the file has then.
+- `addServer()` and `removeServer()` do not wait for a reload that is running, and the reload takes the pool as it is when it changes it: a server you removed meanwhile is not disconnected a second time, a server you added meanwhile that the reload was connecting too is in the pool once (the connection of the reload is closed), and a server you added that is not in the file stays until the next reload. When you remove a client that the reload is replacing, the new client still joins the pool. When you remove a client whose entry in the file did not change, it stays out of the pool for this reload, and the next reload connects the server again. Either way a server that is in the file comes back: to remove it for good, take it out of the file.
+- The function `watch()` resolves with stops watching for good. After it was called the pool is not changed any more: a reload that is running starts no further connect, disconnects the servers it connected and leaves the pool as it is, and a reload that has not started is dropped. Its promise resolves when the running reload has ended, so after `await stopWatching()` no connection of a reload is left behind. It can wait as long as the one connect that is in progress takes. With several `watch()` calls on one manager, stopping one also waits for a running reload of another.
+- When the file watcher itself fails, `onError` gets the error and watching ends.
+- A `.ts`, `.js` or `.mjs` config is reloaded too: every reload imports the file again, under a new URL (the file URL with a query), so Node reads it from disk. Two limits follow from how Node loads modules. Each reload leaves one more copy of the config module in Node's module cache until the process ends: a small amount of memory per reload. And the modules that the config file imports are loaded once per process: a change in one of them is not seen, only a change of the config file itself. A `.json` config has neither limit.
 
 #### `manager.bindObserver(observer): void`
 
@@ -309,7 +321,7 @@ Static factory. Creates a new manager and loads servers from a config file in on
 const manager = await MCPManager.fromConfig('./mcp.config.json')
 ```
 
-Rejects like `manager.loadConfig()`. When a server can not be reached, the servers connected before it stay connected and the manager that holds them is not returned.
+Rejects like `manager.loadConfig()`. When a server fails to connect, the servers connected before it are disconnected before the promise rejects: no connection and no child process is left. The promise rejects with the error of the server that failed.
 
 ---
 
@@ -355,7 +367,7 @@ export default {
 
 HTTP entries default to `transport: 'http'` and require a `url` field; `headers` is optional. Stdio entries require `transport: 'stdio'` and a `command` field; `args` and `env` are optional. Both support optional `prefix`, `prefixSeparator` and `rediscover` fields. All fields have the same meaning as the options of `MCPClient`; fields with other names are ignored.
 
-A `.ts`, `.js` or `.mjs` file is loaded with `import()` and must have the config as its default export. For a `.ts` file, Node itself must be able to run TypeScript (type stripping: on by default from Node 22.18, behind `--experimental-strip-types` before that), or the process runs under a TypeScript loader such as `tsx`.
+A `.ts`, `.js` or `.mjs` file is loaded with `import()` and must have the config as its default export. `loadConfig()` and `MCPManager.fromConfig()` load it as a module like any other: a second load of the same file in one process gets the content of the first load. A reload of [`manager.watch()`](#managerwatchpath-options-promise--promisevoid) reads the file again. For a `.ts` file, Node itself must be able to run TypeScript (type stripping: on by default from Node 22.18, behind `--experimental-strip-types` before that), or the process runs under a TypeScript loader such as `tsx`.
 
 ---
 
@@ -458,6 +470,19 @@ A client with a `prefix` lists its tools as `{prefix}__{name}` (`search__query`)
 - A name that is not in the listing is not sent to the server. The client lists the tools once more and then rejects with `MCPToolNotFoundError`; earlier the call went to the server, which answered with an `McpError` of the MCP SDK. Code that catches the SDK error for an unknown tool must catch `MCPToolNotFoundError` too.
 - A tool that a server accepts but hides from its `tools/list` answer can not be called through `MCPClient` or `MCPManager`.
 - `discover()` reads every page of a paged tool listing, so `tools()` can return more tools than before for such a server.
+
+### `watch()` reloads are all or nothing, and module configs are reloaded
+
+- A reload that fails to connect a server leaves the pool as it was. Earlier, a reload that replaced a server (changed `prefix` or `prefixSeparator`) and then failed on a later server could leave the new client in the pool and remove the old one.
+- During a reload the pool does not show the servers that are being connected; earlier each new server appeared as soon as it had connected, next to the server it was going to replace.
+- When disconnecting a removed server fails, the reload still removes the other servers; earlier it stopped there.
+- A reload tells servers apart by `url` and `headers`, or by `command`, `args` and `env`; earlier by the URL or the command alone. Two stdio servers with the same command are no longer mixed up, and a change of `headers`, `args` or `env` now connects the server again; earlier it was not applied. A reload removes every client that no server of the file equals; earlier one client per URL or command.
+- A server added in code is compared like any other. After `addServer({ url, headers })`, a file entry for that URL without `headers` is a different server: the next reload replaces the client with a connection without headers. Put the headers (or `args`, `env`) into the config entry.
+- A file that lists the identical server twice gets two clients on a reload, as `loadConfig()` gives; earlier a reload gave one.
+- `removeServer()` of a server that is in the watched file holds until the next reload, which connects the server again; take the server out of the file to remove it for good.
+- The function that stops `watch()` resolves after a reload that is running has ended, and that reload no longer changes the pool; earlier it resolved at once and the reload was still applied.
+- A `.ts`, `.js` or `.mjs` config is read again on every reload; earlier a reload got the content of the first load, so nothing changed.
+- `MCPManager.fromConfig()` disconnects the servers it had connected when a later server fails. `MCPClient.fromHttp()`, `MCPClient.fromStdio()` and `manager.addServer()` close the connection when the first tool listing fails.
 
 ## License
 

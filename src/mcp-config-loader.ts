@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -163,8 +164,15 @@ function validateServers(data: unknown, configPath: string): Array<MCPHttpParams
   return (obj['servers'] as unknown[]).map((entry, i) => validateEntry(entry, i, configPath)) // as: Array.isArray confirmed on line above; unknown[] is the safe element type for map
 }
 
-async function loadFromDynamicImport(resolvedPath: string, originalPath: string): Promise<Array<MCPHttpParams | MCPStdioParams>> {
-  const fileUrl = pathToFileURL(resolvedPath).href
+// Together they make the URL of every fresh module load one that Node has not loaded yet: the
+// count within this copy of the package, the id against another copy in the same process.
+const loaderId = randomUUID()
+let freshLoads = 0
+
+async function loadFromDynamicImport(resolvedPath: string, originalPath: string, fresh: boolean): Promise<Array<MCPHttpParams | MCPStdioParams>> {
+  let fileUrl = pathToFileURL(resolvedPath).href
+  // Node keeps a module by its URL: a query that was never used makes it read the file again
+  if (fresh) fileUrl += `?harness-mcp-reload=${loaderId}-${++freshLoads}`
   // dynamic import errors (missing file, syntax error) propagate as-is
   const mod = await import(fileUrl)
   const defaultExport: unknown = mod.default
@@ -194,7 +202,21 @@ function loadFromJson(resolvedPath: string, originalPath: string): Array<MCPHttp
   return validateServers(data, originalPath)
 }
 
-export async function loadMCPConfig(configPath: string): Promise<Array<MCPHttpParams | MCPStdioParams>> {
+export interface LoadMCPConfigOptions {
+  /**
+   * Read a `.ts`, `.js` or `.mjs` config from disk again, also when this
+   * process loaded it before. Without it such a file is a module like any
+   * other: Node loads it once and every later load gets that first content.
+   *
+   * Each fresh load stays in Node's module cache until the process ends, and
+   * the modules the config file imports are not loaded again.
+   *
+   * A `.json` config is always read from disk.
+   */
+  fresh?: boolean
+}
+
+export async function loadMCPConfig(configPath: string, options: LoadMCPConfigOptions = {}): Promise<Array<MCPHttpParams | MCPStdioParams>> {
   const resolvedPath = resolve(configPath)
   const ext = extname(configPath)
 
@@ -203,7 +225,7 @@ export async function loadMCPConfig(configPath: string): Promise<Array<MCPHttpPa
   }
 
   if (ext === '.ts' || ext === '.js' || ext === '.mjs') {
-    return loadFromDynamicImport(resolvedPath, configPath)
+    return loadFromDynamicImport(resolvedPath, configPath, options.fresh === true)
   }
 
   throw new MCPConfigExtensionError(configPath, ext)

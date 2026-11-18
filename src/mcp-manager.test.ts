@@ -70,7 +70,37 @@ function makeStubClient(overrides: {
       ? vi.fn().mockImplementation(overrides.disconnectImpl)
       : vi.fn().mockResolvedValue(undefined),
   }
-  return stub as unknown as MCPClient // as: stub is a minimal structural stand-in for MCPClient
+  const client = stub as unknown as MCPClient // as: stub is a minimal structural stand-in for MCPClient
+  stubClients.push(client)
+  return client
+}
+
+/** Every client makeStubClient() made in the running test. */
+let stubClients: MCPClient[] = []
+
+/** URL or command of the stub clients that were disconnected, in the order they were made. */
+function disconnectedKeys(): Array<string | undefined> {
+  return stubClients
+    .filter(c => vi.mocked(c.disconnect).mock.calls.length > 0)
+    .map(c => c.url ?? c.command)
+}
+
+/**
+ * Replaces the MCPClient factories. Each connect is reported to the returned mock with the
+ * parameters of the server; when the mock rejects, the connect fails with that error. A server
+ * that connects is a stub client with one tool, `<url or command>-tool`.
+ */
+function spyOnConnect(): ReturnType<typeof vi.fn> {
+  const connect = vi.fn().mockResolvedValue(undefined)
+  vi.spyOn(MCPClient, 'fromHttp').mockImplementation(async (url, options = {}) => {
+    await connect({ url, ...options })
+    return makeStubClient({ url, options, tools: [{ name: `${url}-tool`, description: '', inputSchema: {} }] })
+  })
+  vi.spyOn(MCPClient, 'fromStdio').mockImplementation(async (params) => {
+    await connect(params)
+    return makeStubClient({ command: params.command, options: params, tools: [{ name: `${params.command}-tool`, description: '', inputSchema: {} }] })
+  })
+  return connect
 }
 
 type FSWatcherStub = {
@@ -96,6 +126,7 @@ describe('MCPManager', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.restoreAllMocks()
+    stubClients = []
     mockConnect = vi.fn().mockResolvedValue(undefined)
     mockListTools = vi.fn().mockResolvedValue({ tools: [] })
     httpCtorSpy = vi.fn()
@@ -635,7 +666,7 @@ describe('MCPManager', () => {
 
     describe('initial setup and no-early-reload guarantee', () => {
 
-      it('calls addServer with new entry when file changes from empty to one HTTP server', async () => {
+      it('connects the new entry when file changes from empty to one HTTP server', async () => {
         // arrange
         vi.useFakeTimers()
         const { watch: fsMockWatch } = await import('node:fs')
@@ -646,8 +677,7 @@ describe('MCPManager', () => {
         vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://localhost:3000' }])
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
 
@@ -656,14 +686,14 @@ describe('MCPManager', () => {
         await vi.advanceTimersByTimeAsync(150)
 
         // assert
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://localhost:3000' })
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledWith({ url: 'http://localhost:3000' })
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
 
-      it('does not call addServer or removeServer when no file-change event has fired', async () => {
+      it('connects and disconnects nothing when no file-change event has fired', async () => {
         // arrange
         vi.useFakeTimers()
         const { watch: fsMockWatch } = await import('node:fs')
@@ -671,8 +701,7 @@ describe('MCPManager', () => {
         vi.mocked(fsMockWatch).mockReturnValue(stub as unknown as ReturnType<typeof fsMockWatch>)
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/any/config.json')
         await vi.advanceTimersByTimeAsync(200)
@@ -680,8 +709,8 @@ describe('MCPManager', () => {
         // act (no file change emitted)
 
         // assert
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -702,8 +731,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a' })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -712,15 +740,14 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://b' })
-        expect(manager.removeServer).toHaveBeenCalledOnce()
-        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
+        expect(connect).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledWith({ url: 'http://b' })
+        expect(disconnectedKeys()).toEqual(['http://a'])
 
         vi.useRealTimers()
       })
 
-      it('calls neither addServer nor removeServer when config entry set is unchanged', async () => {
+      it('connects and disconnects nothing when config entry set is unchanged', async () => {
         // arrange
         vi.useFakeTimers()
         const { watch: fsMockWatch } = await import('node:fs')
@@ -732,8 +759,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a' })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -742,8 +768,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -760,8 +786,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a', options: { prefix: '/old' } })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -770,10 +795,9 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.removeServer).toHaveBeenCalledOnce()
-        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://a', prefix: '/new' })
+        expect(disconnectedKeys()).toEqual(['http://a'])
+        expect(connect).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledWith({ url: 'http://a', prefix: '/new' })
 
         vi.useRealTimers()
       })
@@ -790,8 +814,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a' } })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -800,10 +823,9 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.removeServer).toHaveBeenCalledOnce()
-        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://a', prefix: 'a', prefixSeparator: '/' })
+        expect(disconnectedKeys()).toEqual(['http://a'])
+        expect(connect).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledWith({ url: 'http://a', prefix: 'a', prefixSeparator: '/' })
 
         vi.useRealTimers()
       })
@@ -820,8 +842,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a', prefixSeparator: '/' } })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -830,10 +851,9 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.removeServer).toHaveBeenCalledOnce()
-        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://a', prefix: 'a' })
+        expect(disconnectedKeys()).toEqual(['http://a'])
+        expect(connect).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledWith({ url: 'http://a', prefix: 'a' })
 
         vi.useRealTimers()
       })
@@ -850,8 +870,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a' } })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -860,8 +879,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -878,8 +897,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a', prefixSeparator: '/' } })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -888,8 +906,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -906,8 +924,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a', options: {} })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -916,8 +933,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -934,8 +951,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ command: 'npx' })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -944,8 +960,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -962,8 +978,7 @@ describe('MCPManager', () => {
 
         const clientA = makeStubClient({ url: 'http://a' })
         const manager = new MCPManager([clientA])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -972,8 +987,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://A' })
+        expect(disconnectedKeys()).toEqual(['http://a'])
+        expect(connect).toHaveBeenCalledWith({ url: 'http://A' })
 
         vi.useRealTimers()
       })
@@ -982,7 +997,7 @@ describe('MCPManager', () => {
 
     describe('apply order — adds-first, then removes', () => {
 
-      it('does not call removeServer when addServer throws (removes are deferred until all adds succeed)', async () => {
+      it('disconnects no server of the pool when a connect fails (removes are deferred until all adds succeed)', async () => {
         // arrange
         vi.useFakeTimers()
         const { watch: fsMockWatch } = await import('node:fs')
@@ -995,8 +1010,8 @@ describe('MCPManager', () => {
         const clientA = makeStubClient({ url: 'http://a' })
         const manager = new MCPManager([clientA])
         const onError = vi.fn()
-        vi.spyOn(manager, 'addServer').mockRejectedValue(new Error('connect failed'))
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
+        connect.mockRejectedValue(new Error('connect failed'))
 
         await manager.watch('/config.json', { onError })
         stub.handlerMap['change']!('change', 'config.json')
@@ -1005,8 +1020,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).toHaveBeenCalledOnce()
+        expect(disconnectedKeys()).toEqual([])
         expect(onError).toHaveBeenCalledOnce()
 
         vi.useRealTimers()
@@ -1031,10 +1046,10 @@ describe('MCPManager', () => {
 
         const manager = new MCPManager([])
         const onError = vi.fn()
-        vi.spyOn(manager, 'addServer')
+        const connect = spyOnConnect()
+        connect
           .mockResolvedValueOnce(undefined)
           .mockRejectedValueOnce(new Error('connection refused'))
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
 
         await manager.watch('/config.json', { onError })
         stub.handlerMap['change']!('change', 'config.json')
@@ -1043,9 +1058,8 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).toHaveBeenCalledTimes(2)
-        expect(manager.removeServer).toHaveBeenCalledOnce()
-        expect(manager.removeServer).toHaveBeenCalledWith('http://b1')
+        expect(connect).toHaveBeenCalledTimes(2)
+        expect(disconnectedKeys()).toEqual(['http://b1'])
         expect(onError).toHaveBeenCalledOnce()
         expect(onError).toHaveBeenCalledWith(expect.any(Error))
 
@@ -1064,8 +1078,8 @@ describe('MCPManager', () => {
 
         const manager = new MCPManager([])
         const onError = vi.fn()
-        vi.spyOn(manager, 'addServer').mockRejectedValue(new Error('ECONNREFUSED'))
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
+        connect.mockRejectedValue(new Error('ECONNREFUSED'))
 
         await manager.watch('/config.json', { onError })
         stub.handlerMap['change']!('change', 'config.json')
@@ -1076,7 +1090,7 @@ describe('MCPManager', () => {
         // assert
         expect(onError).toHaveBeenCalledOnce()
         expect(onError).toHaveBeenCalledWith(expect.any(Error))
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -1085,7 +1099,7 @@ describe('MCPManager', () => {
 
     describe('remove-failure behavior', () => {
 
-      it('keeps server B when removeServer(A) throws after addServer(B) succeeded', async () => {
+      it('keeps server B, takes A out of the pool and reports the error when disconnecting A fails after B connected', async () => {
         // arrange
         vi.useFakeTimers()
         const { watch: fsMockWatch } = await import('node:fs')
@@ -1095,11 +1109,14 @@ describe('MCPManager', () => {
         const { loadMCPConfig } = await import('./mcp-config-loader.js')
         vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://b' }])
 
-        const clientA = makeStubClient({ url: 'http://a' })
+        const clientA = makeStubClient({
+          url: 'http://a',
+          tools: [{ name: 'a-tool', description: '', inputSchema: {} }],
+          disconnectImpl: () => Promise.reject(new Error('remove failed')),
+        })
         const manager = new MCPManager([clientA])
         const onError = vi.fn()
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockRejectedValue(new Error('remove failed'))
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json', { onError })
         stub.handlerMap['change']!('change', 'config.json')
@@ -1108,12 +1125,12 @@ describe('MCPManager', () => {
         await vi.runAllTimersAsync()
 
         // assert
-        expect(manager.addServer).toHaveBeenCalledOnce()
-        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://b' })
-        expect(manager.removeServer).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledOnce()
+        expect(connect).toHaveBeenCalledWith({ url: 'http://b' })
+        expect(clientA.disconnect).toHaveBeenCalledOnce()
         expect(onError).toHaveBeenCalledOnce()
-        expect(onError).toHaveBeenCalledWith(expect.any(Error))
-        expect(manager.addServer).toHaveBeenCalledTimes(1)
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'remove failed' }))
+        expect(manager.tools().map(t => t.name)).toEqual(['http://b-tool'])
 
         vi.useRealTimers()
       })
@@ -1134,8 +1151,7 @@ describe('MCPManager', () => {
 
         const manager = new MCPManager([])
         const onError = vi.fn()
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        const connect = spyOnConnect()
 
         await manager.watch('/config.json', { onError })
         stub.handlerMap['change']!('change', 'config.json')
@@ -1146,8 +1162,8 @@ describe('MCPManager', () => {
         // assert
         expect(onError).toHaveBeenCalledOnce()
         expect(onError).toHaveBeenCalledWith(expect.any(MCPConfigParseError))
-        expect(manager.addServer).not.toHaveBeenCalled()
-        expect(manager.removeServer).not.toHaveBeenCalled()
+        expect(connect).not.toHaveBeenCalled()
+        expect(disconnectedKeys()).toEqual([])
 
         vi.useRealTimers()
       })
@@ -1196,7 +1212,7 @@ describe('MCPManager', () => {
         vi.mocked(loadMCPConfig).mockReturnValue([] as never)
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        spyOnConnect()
         const onError = vi.fn()
 
         await manager.watch('/config.json', { onError })
@@ -1232,8 +1248,7 @@ describe('MCPManager', () => {
         vi.mocked(loadMCPConfig).mockResolvedValue([])
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -1259,8 +1274,7 @@ describe('MCPManager', () => {
         vi.mocked(loadMCPConfig).mockResolvedValue([])
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
-        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+        spyOnConnect()
 
         await manager.watch('/config.json')
         stub.handlerMap['change']!('change', 'config.json')
@@ -1292,7 +1306,7 @@ describe('MCPManager', () => {
         vi.mocked(loadMCPConfig).mockResolvedValue([])
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        spyOnConnect()
 
         const dispose = await manager.watch('/config.json')
         await dispose()
@@ -1355,7 +1369,7 @@ describe('MCPManager', () => {
         vi.mocked(loadMCPConfig).mockResolvedValue([])
 
         const manager = new MCPManager([])
-        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        spyOnConnect()
 
         const dispose1 = await manager.watch('/config.json')
         const dispose2 = await manager.watch('/config.json')
