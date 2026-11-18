@@ -29,6 +29,11 @@ export interface MCPClientOptions {
    * reject with a `TypeError` before they connect.
    */
   prefixSeparator?: string
+  /**
+   * `"per-session"` marks the client for `MCPManager.bindObserver()`, which
+   * lists the tools of the marked clients again. Has no effect on a client
+   * that is not in an `MCPManager`.
+   */
   rediscover?: "per-session"
 }
 
@@ -68,9 +73,11 @@ export class MCPToolNotFoundError extends Error {
 
 /**
  * Thrown by `MCPClient.discover()`, and by what calls it, when two tools of one
- * server would be listed under the same name: the shortened form of a prefixed
- * name longer than 64 characters is also the prefixed name of another tool.
- * The client keeps its last tool listing.
+ * server would be listed under the same name. Two different tools get the same
+ * name only when at least one of the names is a prefixed name that was shortened
+ * to 64 characters: it equals the prefixed name of another tool, or the
+ * shortened name of another long tool name. The client keeps its last tool
+ * listing.
  */
 export class MCPToolNameCollisionError extends Error {
   /** The name both tools would be listed under. */

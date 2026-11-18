@@ -58,7 +58,7 @@ const manager = new MCPManager([
   await MCPClient.fromHttp('http://localhost:3200/mcp', { prefix: 'docs' }),
 ])
 
-async function runTools(llm: LLM, messages: Message[]): Promise<Message[]> {
+export async function runTools(llm: LLM, messages: Message[]): Promise<Message[]> {
   const response = await llm.invoke(messages, { tools: manager.tools() })
   const results: Message[] = []
   for (const toolCall of response.toolCalls) {
@@ -90,9 +90,9 @@ A client without a `prefix` lists every tool under the name the server gives it.
 - Anthropic and OpenAI accept only tool names that match `^[a-zA-Z0-9_-]{1,64}$`. With the default separator, a prefix of letters, digits, `_` and `-`, and a server whose own tool names follow the same rule, every prefixed name matches it.
 - `prefixSeparator` is one or more of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`, or exactly `"/"`. Any other value is rejected: `MCPClient.fromHttp()`, `MCPClient.fromStdio()` and `manager.addServer()` reject with a `TypeError` before they connect, and a config file with such a value is rejected with `MCPConfigParseError`.
 - `"/"` gives names such as `search/query`. Anthropic, OpenAI and Gemini do not accept them; use it only with a model provider that takes such names, or while code that depends on these names is being changed.
-- **A prefixed name is at most 64 characters.** A longer one is shortened to exactly 64: the first 55 characters of the full name, then `_`, then 8 hex digits computed from the full name. The shortened name is the same on every listing and in every process, two long names that start alike get different endings, and `callTool()` accepts the shortened name (not the full one). This holds for every separator.
+- **A prefixed name is at most 64 characters.** A longer one is shortened to exactly 64: the first 55 characters of the full name, then `_`, then 8 hex digits computed from the full name. The shortened name is the same on every listing and in every process, and `callTool()` accepts the shortened name (not the full one). The 8 hex digits keep long names apart that start alike. This holds for every separator.
 - The `prefix` and the server's tool names are used as given. A prefix or a tool name with other characters (a dot, a space, a slash) gives a name the providers above reject; a client without a prefix does not shorten a tool name of more than 64 characters.
-- In the unlikely case that a shortened name is also the prefixed name of another tool of the same server, the listing fails with `MCPToolNameCollisionError` instead of hiding one of the two.
+- When two tools of one server would be listed under the same name, the listing fails with `MCPToolNameCollisionError` instead of hiding one of the two. Two different tools get the same name only when at least one of the names was shortened: the shortened name is also the prefixed name of another tool, or two long names with the same first 55 characters also get the same 8 hex digits. Both cases are unlikely. A server that lists one tool twice is not an error: the tool is listed once.
 - Take the names from `tools()` and pass the `name` of a tool call back to `callTool()`. Do not build or split names by hand.
 
 ### Names `callTool` accepts
@@ -124,8 +124,9 @@ Connects to an MCP server over Streamable HTTP and discovers its tools.
 
 ```typescript
 const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
-  prefix: 'search',     // optional: list all tools as "search__<name>"
-  rediscover: 'per-session', // optional: re-run tool discovery on each harness session start
+  prefix: 'search',                            // optional: list all tools as "search__<name>"
+  headers: { Authorization: 'Bearer <token>' }, // optional: sent with every request to the server
+  rediscover: 'per-session',                   // optional: manager.bindObserver() lists the tools of this client again
 })
 ```
 
@@ -133,7 +134,8 @@ const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
 |--------|------|-------------|
 | `prefix` | `string` | Prepended to all tool names as `{prefix}__{name}`. Useful to namespace tools from different servers. `callTool()` accepts the prefixed name and the bare name. A prefixed name is at most 64 characters; see [Tool names](#tool-names). |
 | `prefixSeparator` | `string` | What stands between the prefix and the tool name. Default `"__"`. One or more of `a-z`, `A-Z`, `0-9`, `_`, `-`, or exactly `"/"`; any other value rejects with a `TypeError`. No effect without `prefix`. |
-| `rediscover` | `"per-session"` | Re-discovers tools at the start of each harness run (via `bindObserver`). Omit for static tool lists. |
+| `headers` | `Record<string, string>` | HTTP headers sent with every request to the server, for example `Authorization`. HTTP only. |
+| `rediscover` | `"per-session"` | Marks the client for [`manager.bindObserver()`](#managerbindobserverobserver-void), which lists its tools again. Nothing happens by itself, and nothing for a client that is not in an `MCPManager`. Omit for a tool list that is read once. |
 
 #### `MCPClient.fromStdio(params): Promise<MCPClient>`
 
@@ -155,7 +157,7 @@ const client = await MCPClient.fromStdio({
 | `env` | `Record<string, string>` | Environment variables for the subprocess. |
 | `prefix` | `string` | Tool name prefix (same as HTTP). |
 | `prefixSeparator` | `string` | Separator between prefix and tool name (same as HTTP). |
-| `rediscover` | `"per-session"` | Per-session rediscovery (same as HTTP). |
+| `rediscover` | `"per-session"` | Marks the client for `manager.bindObserver()` (same as HTTP). |
 
 #### `client.tools(): Tool[]`
 
@@ -202,8 +204,14 @@ Manages a pool of `MCPClient` instances. Tool name conflicts are resolved last-w
 ```typescript
 const manager = new MCPManager([clientA, clientB], {
   rediscover: 'per-session', // applies to all clients that don't set their own rediscover option
+  onRediscoverError: (err) => console.error(err), // a listing started by bindObserver() failed
 })
 ```
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `rediscover` | `"per-session"` | Marks every client that does not set its own `rediscover` for [`manager.bindObserver()`](#managerbindobserverobserver-void). |
+| `onRediscoverError` | `(err: Error) => void` | Gets the error when a tool listing started by `bindObserver()` fails. Without it the error is dropped. |
 
 #### `manager.tools(): Tool[]`
 
@@ -242,11 +250,13 @@ await manager.removeServer('my-mcp-server')
 
 #### `manager.loadConfig(path): Promise<void>`
 
-Loads server definitions from a config file and adds each as a new server. See [Config File Format](#config-file-format) below.
+Loads server definitions from a config file and adds each as a new server, one after the other in file order. See [Config File Format](#config-file-format) below.
+
+Rejects with `MCPConfigParseError` or `MCPConfigExtensionError` for a file that can not be used (nothing is added), and with the error of the connection when a server can not be reached: the servers before it in the file stay in the pool, the ones after it are not added.
 
 #### `manager.watch(path, options?): Promise<() => Promise<void>>`
 
-Watches a config file for changes and hot-reloads servers. Changes are debounced by 100ms. Returns a `dispose` function to stop watching.
+Watches a config file and applies every change of it to the pool. Changes are debounced by 100ms. Returns a `dispose` function to stop watching.
 
 ```typescript
 const stopWatching = await manager.watch('./mcp.config.json', {
@@ -257,18 +267,39 @@ const stopWatching = await manager.watch('./mcp.config.json', {
 await stopWatching()
 ```
 
-A reload adds the servers that are new in the file and removes the ones that are gone. A server that is still in the file is connected again only when its tool names change: a different `prefix`, or a different `prefixSeparator` on a server with a prefix.
-
-If a reload fails to add a new server, previously added servers from that reload batch are rolled back before `onError` is called.
+- `watch()` does not load the file when it is called: the first reload comes with the first change. Load the file first with `loadConfig()` or `MCPManager.fromConfig()`. It rejects when the file does not exist.
+- A reload compares the file with the whole pool, by URL (HTTP) or command (stdio). It adds the servers that are new in the file and removes every server of the pool that is not in the file, also one that came from the constructor or from `addServer()`.
+- A server that is still in the file is connected again only when its tool names change: a different `prefix`, or a different `prefixSeparator` on a server with a prefix. A change of `headers`, `args`, `env` or `rediscover` alone is not applied.
+- Errors of a reload go to `onError`; without it they are dropped. A file that can not be read or is not valid leaves the pool as it was. If a reload fails to add a new server, previously added servers from that reload batch are rolled back before `onError` is called. When the file watcher itself fails, `onError` gets the error and watching ends.
+- Use a `.json` file. A `.ts`, `.js` or `.mjs` config is a module, and Node loads a module once per process: a reload gets the content the file had when it was first loaded, so later changes are not seen.
 
 #### `manager.bindObserver(observer): void`
 
-Binds the manager to a harness observer. Clients configured with `rediscover: 'per-session'` will call `discover()` at the start of each harness run. Pass the observer you register with `harness.addObserver()`.
+Lists the tools again, in the background, for every client marked with `rediscover: 'per-session'`: by its own option, or by the option of the manager when the client sets none. Other clients keep their list.
+
+- The harness does not call this method. Call it when a run starts, for example from the `onRunStart` hook of an `Observer` of `@noetaris/harness`, as below.
+- The argument is not used; pass `{}`.
+- It returns at once and does not wait for the servers. Until a client has its answer, `tools()` returns its previous list, so a step that reads `manager.tools()` right at the start of a run can still get that list. When the first step needs the new list, call `await client.discover()` on your clients before `agent.run()` instead.
+- When a listing fails, `onRediscoverError` gets the error (the first one, when several clients fail); without that option it is dropped. A client whose listing failed keeps its last list.
 
 ```typescript
-const manager = new MCPManager([client], { rediscover: 'per-session' })
-harness.addObserver(manager.bindObserver.bind(manager))
+import { MCPClient, MCPManager } from '@noetaris/harness-mcp'
+
+export const manager = new MCPManager([await MCPClient.fromHttp('http://localhost:3100/mcp')], {
+  rediscover: 'per-session',
+  onRediscoverError: (err) => console.error('MCP tools could not be listed again:', err),
+})
+
+// An Observer of @noetaris/harness. onRunStart fires for a run and for every fork branch
+// of it; only a branch has a branchPath.
+export const rediscoverOnRunStart = {
+  onRunStart: (ctx: { branchPath?: readonly string[] }) => {
+    if (ctx.branchPath === undefined) manager.bindObserver({})
+  },
+}
 ```
+
+Give `rediscoverOnRunStart` to the agent as its observer: `createAgent(id, harness, slots, { observer: rediscoverOnRunStart })` for every run of the agent, or `agent.run(input, { observer: rediscoverOnRunStart })` for one run. To use it next to another observer, pass `composeObservers([rediscoverOnRunStart, other])`.
 
 #### `MCPManager.fromConfig(path): Promise<MCPManager>`
 
@@ -277,6 +308,8 @@ Static factory. Creates a new manager and loads servers from a config file in on
 ```typescript
 const manager = await MCPManager.fromConfig('./mcp.config.json')
 ```
+
+Rejects like `manager.loadConfig()`. When a server can not be reached, the servers connected before it stay connected and the manager that holds them is not returned.
 
 ---
 
@@ -295,7 +328,7 @@ interface MCPConfigSchema {
 ```json
 {
   "servers": [
-    { "url": "http://localhost:3100/mcp", "prefix": "search" },
+    { "url": "http://localhost:3100/mcp", "prefix": "search", "headers": { "Authorization": "Bearer <token>" } },
     { "url": "http://localhost:3200/mcp", "prefix": "docs", "prefixSeparator": "-" },
     {
       "transport": "stdio",
@@ -320,7 +353,9 @@ export default {
 }
 ```
 
-HTTP entries default to `transport: 'http'` and require a `url` field. Stdio entries require `transport: 'stdio'` and a `command` field. Both support optional `prefix`, `prefixSeparator` and `rediscover` fields, with the same meaning as the options of `MCPClient`.
+HTTP entries default to `transport: 'http'` and require a `url` field; `headers` is optional. Stdio entries require `transport: 'stdio'` and a `command` field; `args` and `env` are optional. Both support optional `prefix`, `prefixSeparator` and `rediscover` fields. All fields have the same meaning as the options of `MCPClient`; fields with other names are ignored.
+
+A `.ts`, `.js` or `.mjs` file is loaded with `import()` and must have the config as its default export. For a `.ts` file, Node itself must be able to run TypeScript (type stripping: on by default from Node 22.18, behind `--experimental-strip-types` before that), or the process runs under a TypeScript loader such as `tsx`.
 
 ---
 
@@ -361,7 +396,7 @@ try {
 
 #### `MCPToolNameCollisionError`
 
-Thrown by `client.discover()` (and so by `MCPClient.fromHttp()`, `MCPClient.fromStdio()`, `manager.addServer()` and a `client.callTool()` that lists the tools again) when two tools of one server would be listed under the same name. This can only happen when the shortened form of a prefixed name longer than 64 characters is also the prefixed name of another tool; see [Tool names](#tool-names). The client keeps its last tool listing.
+Thrown by `client.discover()` (and so by `MCPClient.fromHttp()`, `MCPClient.fromStdio()`, `manager.addServer()` and a `client.callTool()` that lists the tools again) when two tools of one server would be listed under the same name. Two different tools get the same name only when at least one of the names is a prefixed name that was shortened to 64 characters: it equals the prefixed name of another tool, or the shortened name of another long tool name; see [Tool names](#tool-names). The client keeps its last tool listing.
 
 ```typescript
 import { MCPToolNameCollisionError } from '@noetaris/harness-mcp'
@@ -382,7 +417,7 @@ Thrown by `tools()` and `callTool()` of a client after `client.disconnect()`, an
 
 #### `MCPConfigParseError`
 
-Thrown by `loadConfig()` and `watch()` when the config file is structurally invalid.
+Thrown by `loadConfig()` and `MCPManager.fromConfig()` when the config does not have the format above, and for a `.json` file that can not be read or is not valid JSON. A `.ts`, `.js` or `.mjs` file that can not be loaded rejects with the error of `import()`. A reload of `watch()` does not throw: it passes the error to `onError`.
 
 ```typescript
 import { MCPConfigParseError } from '@noetaris/harness-mcp'
@@ -399,7 +434,7 @@ try {
 
 #### `MCPConfigExtensionError`
 
-Thrown when the config file has an unsupported extension.
+Thrown by `loadConfig()` and `MCPManager.fromConfig()` when the config file has an extension other than `.json`, `.ts`, `.js` or `.mjs`. `err.path` is the path and `err.extension` the extension.
 
 ```typescript
 import { MCPConfigExtensionError } from '@noetaris/harness-mcp'

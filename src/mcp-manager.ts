@@ -5,13 +5,17 @@ import { MCPClient, MCPToolNotFoundError, sameToolNaming, type MCPCallToolResult
 import { loadMCPConfig } from './mcp-config-loader.js'
 
 export interface MCPManagerOptions {
+  /**
+   * `"per-session"` marks every client that does not set its own `rediscover`
+   * for {@link MCPManager.bindObserver}, which lists the tools of the marked
+   * clients again.
+   */
   rediscover?: 'per-session'
   /**
-   * Invoked when a background per-session `discover()` triggered by
-   * {@link MCPManager.bindObserver} rejects. `bindObserver` is `void` by the
-   * harness `ObserverAware` contract, so the harness cannot await or catch the
-   * rediscovery; without this sink a failing server would surface as an
-   * unhandled promise rejection. Defaults to swallowing the error.
+   * Gets the error when a tool listing started by
+   * {@link MCPManager.bindObserver} fails: the first one, when several clients
+   * fail. `bindObserver` does not wait for the listing, so its caller can not
+   * catch the error. Without this option the error is dropped.
    */
   onRediscoverError?: (err: Error) => void
 }
@@ -122,6 +126,19 @@ export class MCPManager {
     await client.disconnect()
   }
 
+  /**
+   * Lists the tools again, in the background, for every client marked with
+   * `rediscover: 'per-session'`: by its own option, or by the option of the
+   * manager when the client sets none.
+   *
+   * The harness does not call this method. Call it when a run starts, for
+   * example from the `onRunStart` hook of an `Observer` of `@noetaris/harness`.
+   * The argument is not used.
+   *
+   * Returns at once: until a client has its answer, `tools()` returns its
+   * previous list. A listing that fails goes to
+   * {@link MCPManagerOptions.onRediscoverError}; the client keeps its last list.
+   */
   bindObserver(_observer: LocalObserver): void {
     const applicable = this.clients.filter(c => this.shouldRediscover(c))
     if (applicable.length > 0) {
