@@ -38,6 +38,7 @@
       "esbuild"
     ]
   },
+  "peerDependencies": {},
   "devDependencies": {
     "@noetaris/harness-types": "link:../types",
     "@types/node": "^25.9.1",
