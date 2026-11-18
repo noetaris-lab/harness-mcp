@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { MCPHttpParams } from './mcp-manager.js'
-import type { MCPStdioParams } from './mcp-client.js'
+import { prefixSeparatorProblem, type MCPStdioParams } from './mcp-client.js'
 
 export interface MCPHttpEntry {
   transport?: 'http'
   url: string
   prefix?: string
+  /** What stands between `prefix` and the tool name. Default: `"__"`. See `MCPClientOptions.prefixSeparator`. */
+  prefixSeparator?: string
   rediscover?: 'per-session'
   headers?: Record<string, string>
 }
@@ -18,6 +20,8 @@ export interface MCPStdioEntry {
   args?: string[]
   env?: Record<string, string>
   prefix?: string
+  /** What stands between `prefix` and the tool name. Default: `"__"`. See `MCPClientOptions.prefixSeparator`. */
+  prefixSeparator?: string
   rediscover?: 'per-session'
 }
 
@@ -68,11 +72,17 @@ function validateEntry(entry: unknown, index: number, configPath: string): MCPHt
     throw new MCPConfigParseError(configPath, `servers[${index}]: prefix must be a string`)
   }
 
+  const separatorProblem = prefixSeparatorProblem(raw['prefixSeparator'])
+  if (separatorProblem !== undefined) {
+    throw new MCPConfigParseError(configPath, `servers[${index}]: ${separatorProblem}`)
+  }
+
   if (raw['rediscover'] !== undefined && raw['rediscover'] !== 'per-session') {
     throw new MCPConfigParseError(configPath, `servers[${index}]: rediscover must be "per-session"`)
   }
 
   const prefix = raw['prefix'] as string | undefined // as: validated typeof === 'string' in the guard above
+  const prefixSeparator = raw['prefixSeparator'] as string | undefined // as: prefixSeparatorProblem found nothing wrong, so it is a string or absent
   const rediscover = raw['rediscover'] as 'per-session' | undefined // as: validated === 'per-session' in the guard above
 
   if (transport === 'http') {
@@ -97,6 +107,7 @@ function validateEntry(entry: unknown, index: number, configPath: string): MCPHt
 
     const result: MCPHttpParams = { url: raw['url'] }
     if (prefix !== undefined) result.prefix = prefix
+    if (prefixSeparator !== undefined) result.prefixSeparator = prefixSeparator
     if (rediscover !== undefined) result.rediscover = rediscover
     if (headers !== undefined) result.headers = headers
     return result
@@ -133,6 +144,7 @@ function validateEntry(entry: unknown, index: number, configPath: string): MCPHt
   if (raw['args'] !== undefined) result.args = raw['args'] as string[] // as: validated Array.isArray + every element is string above
   if (raw['env'] !== undefined) result.env = raw['env'] as Record<string, string> // as: validated plain object with all-string values above
   if (prefix !== undefined) result.prefix = prefix
+  if (prefixSeparator !== undefined) result.prefixSeparator = prefixSeparator
   if (rediscover !== undefined) result.rediscover = rediscover
   return result
 }

@@ -463,6 +463,47 @@ describe('loadMCPConfig', () => {
       expect(error.detail).toMatch(/prefix/)
     })
 
+    it('keeps prefixSeparator on an HTTP entry and on a stdio entry', async () => {
+      // arrange
+      const tempPath = writeTempFile('separator_kept.json', JSON.stringify({
+        servers: [
+          { url: 'http://x.example', prefix: 'x', prefixSeparator: '/' },
+          { transport: 'stdio', command: 'run-y', prefix: 'y', prefixSeparator: '-' },
+          { url: 'http://z.example', prefix: 'z' },
+        ],
+      }))
+
+      // act
+      const result = await loadMCPConfig(tempPath)
+
+      // assert
+      expect(result).toEqual([
+        { url: 'http://x.example', prefix: 'x', prefixSeparator: '/' },
+        { command: 'run-y', prefix: 'y', prefixSeparator: '-' },
+        { url: 'http://z.example', prefix: 'z' },
+      ])
+    })
+
+    it.each([
+      ['not a string', 7],
+      ['an empty string', ''],
+      ['a dot', '.'],
+      ['two slashes', '//'],
+    ])('throws MCPConfigParseError when prefixSeparator is %s', async (_label, prefixSeparator) => {
+      // arrange
+      const tempPath = writeTempFile('separator_invalid.json', JSON.stringify({
+        servers: [{ url: 'http://ok.example' }, { url: 'http://x.example', prefix: 'x', prefixSeparator }],
+      }))
+
+      // act
+      const error = await loadMCPConfig(tempPath).catch(e => e)
+
+      // assert
+      expect(error).toBeInstanceOf(MCPConfigParseError)
+      expect(error.detail).toMatch(/servers\[1\]/)
+      expect(error.detail).toMatch(/prefixSeparator/)
+    })
+
     it('throws MCPConfigParseError when rediscover is present but not "per-session"', async () => {
       // arrange
       const tempPath = writeTempFile('case8_9.json', JSON.stringify({ servers: [{ url: 'http://x.example', rediscover: 'always' }] }))

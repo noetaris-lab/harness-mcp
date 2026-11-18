@@ -778,6 +778,150 @@ describe('MCPManager', () => {
         vi.useRealTimers()
       })
 
+      it('removes and re-adds a server when only its prefixSeparator changes', async () => {
+        // arrange
+        vi.useFakeTimers()
+        const { watch: fsMockWatch } = await import('node:fs')
+        const stub = makeFSWatcherStub()
+        vi.mocked(fsMockWatch).mockReturnValue(stub as unknown as ReturnType<typeof fsMockWatch>)
+
+        const { loadMCPConfig } = await import('./mcp-config-loader.js')
+        vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://a', prefix: 'a', prefixSeparator: '/' }])
+
+        const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a' } })
+        const manager = new MCPManager([clientA])
+        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+
+        await manager.watch('/config.json')
+        stub.handlerMap['change']!('change', 'config.json')
+
+        // act
+        await vi.runAllTimersAsync()
+
+        // assert
+        expect(manager.removeServer).toHaveBeenCalledOnce()
+        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
+        expect(manager.addServer).toHaveBeenCalledOnce()
+        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://a', prefix: 'a', prefixSeparator: '/' })
+
+        vi.useRealTimers()
+      })
+
+      it('removes and re-adds a server when its prefixSeparator is taken out of the config', async () => {
+        // arrange
+        vi.useFakeTimers()
+        const { watch: fsMockWatch } = await import('node:fs')
+        const stub = makeFSWatcherStub()
+        vi.mocked(fsMockWatch).mockReturnValue(stub as unknown as ReturnType<typeof fsMockWatch>)
+
+        const { loadMCPConfig } = await import('./mcp-config-loader.js')
+        vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://a', prefix: 'a' }])
+
+        const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a', prefixSeparator: '/' } })
+        const manager = new MCPManager([clientA])
+        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+
+        await manager.watch('/config.json')
+        stub.handlerMap['change']!('change', 'config.json')
+
+        // act
+        await vi.runAllTimersAsync()
+
+        // assert
+        expect(manager.removeServer).toHaveBeenCalledOnce()
+        expect(manager.removeServer).toHaveBeenCalledWith('http://a')
+        expect(manager.addServer).toHaveBeenCalledOnce()
+        expect(manager.addServer).toHaveBeenCalledWith({ url: 'http://a', prefix: 'a' })
+
+        vi.useRealTimers()
+      })
+
+      it('keeps a server whose prefixSeparator is now written as the default', async () => {
+        // arrange
+        vi.useFakeTimers()
+        const { watch: fsMockWatch } = await import('node:fs')
+        const stub = makeFSWatcherStub()
+        vi.mocked(fsMockWatch).mockReturnValue(stub as unknown as ReturnType<typeof fsMockWatch>)
+
+        const { loadMCPConfig } = await import('./mcp-config-loader.js')
+        vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://a', prefix: 'a', prefixSeparator: '__' }])
+
+        const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a' } })
+        const manager = new MCPManager([clientA])
+        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+
+        await manager.watch('/config.json')
+        stub.handlerMap['change']!('change', 'config.json')
+
+        // act
+        await vi.runAllTimersAsync()
+
+        // assert
+        expect(manager.addServer).not.toHaveBeenCalled()
+        expect(manager.removeServer).not.toHaveBeenCalled()
+
+        vi.useRealTimers()
+      })
+
+      it('keeps a server whose prefixSeparator is unchanged', async () => {
+        // arrange
+        vi.useFakeTimers()
+        const { watch: fsMockWatch } = await import('node:fs')
+        const stub = makeFSWatcherStub()
+        vi.mocked(fsMockWatch).mockReturnValue(stub as unknown as ReturnType<typeof fsMockWatch>)
+
+        const { loadMCPConfig } = await import('./mcp-config-loader.js')
+        vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://a', prefix: 'a', prefixSeparator: '/' }])
+
+        const clientA = makeStubClient({ url: 'http://a', options: { prefix: 'a', prefixSeparator: '/' } })
+        const manager = new MCPManager([clientA])
+        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+
+        await manager.watch('/config.json')
+        stub.handlerMap['change']!('change', 'config.json')
+
+        // act
+        await vi.runAllTimersAsync()
+
+        // assert
+        expect(manager.addServer).not.toHaveBeenCalled()
+        expect(manager.removeServer).not.toHaveBeenCalled()
+
+        vi.useRealTimers()
+      })
+
+      it('keeps a server without a prefix when only its prefixSeparator changes', async () => {
+        // arrange
+        vi.useFakeTimers()
+        const { watch: fsMockWatch } = await import('node:fs')
+        const stub = makeFSWatcherStub()
+        vi.mocked(fsMockWatch).mockReturnValue(stub as unknown as ReturnType<typeof fsMockWatch>)
+
+        const { loadMCPConfig } = await import('./mcp-config-loader.js')
+        vi.mocked(loadMCPConfig).mockResolvedValue([{ url: 'http://a', prefixSeparator: '/' }])
+
+        const clientA = makeStubClient({ url: 'http://a', options: {} })
+        const manager = new MCPManager([clientA])
+        vi.spyOn(manager, 'addServer').mockResolvedValue(undefined)
+        vi.spyOn(manager, 'removeServer').mockResolvedValue(undefined)
+
+        await manager.watch('/config.json')
+        stub.handlerMap['change']!('change', 'config.json')
+
+        // act
+        await vi.runAllTimersAsync()
+
+        // assert
+        expect(manager.addServer).not.toHaveBeenCalled()
+        expect(manager.removeServer).not.toHaveBeenCalled()
+
+        vi.useRealTimers()
+      })
+
       it('treats stdio server with same command as present (no remove, no add)', async () => {
         // arrange
         vi.useFakeTimers()

@@ -1,7 +1,7 @@
 import { watch as fsWatch } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Tool } from '@noetaris/harness-types'
-import { MCPClient, MCPToolNotFoundError, type MCPCallToolResult, type MCPClientOptions, type MCPStdioParams } from './mcp-client.js'
+import { MCPClient, MCPToolNotFoundError, sameToolNaming, type MCPCallToolResult, type MCPClientOptions, type MCPStdioParams } from './mcp-client.js'
 import { loadMCPConfig } from './mcp-config-loader.js'
 
 export interface MCPManagerOptions {
@@ -164,10 +164,8 @@ export class MCPManager {
         if (!currentKeys.has(key)) return true
         const existing = this.clients.find(c => (c.url ?? c.command) === key)
         if (existing === undefined) return true
-        // compare prefix option: if different, treat as replace
-        const existingPrefix = existing.options.prefix
-        const newPrefix = e.prefix
-        return existingPrefix !== newPrefix
+        // options that change the tool names: if different, treat as replace
+        return !sameToolNaming(existing.options, e)
       })
       // keys to remove: not in new set, OR same key but options differ (matched toAdd key)
       const toAddKeys = new Set(toAdd.map(e => ('url' in e ? e.url : e.command) ?? ''))

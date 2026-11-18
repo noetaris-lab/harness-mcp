@@ -78,7 +78,7 @@ describe("MCPClient", () => {
 
   describe("fromHttp — options handling", () => {
 
-    it("prefixes tool names with '<prefix>/' when options.prefix is given", async () => {
+    it("prefixes tool names with '<prefix>__' when options.prefix is given", async () => {
       // arrange
       mockListTools.mockResolvedValue({
         tools: [
@@ -91,8 +91,8 @@ describe("MCPClient", () => {
       const client = await MCPClient.fromHttp("http://localhost:3001", { prefix: "fs" })
 
       // assert
-      expect(client.tools()[0]?.name).toBe("fs/read_file")
-      expect(client.tools()[1]?.name).toBe("fs/write_file")
+      expect(client.tools()[0]?.name).toBe("fs__read_file")
+      expect(client.tools()[1]?.name).toBe("fs__write_file")
     })
 
     it("stores options.rediscover on the returned client when fromHttp is called with { rediscover: 'per-session' }", async () => {
@@ -169,7 +169,7 @@ describe("MCPClient", () => {
 
   describe("fromStdio — options handling and error propagation", () => {
 
-    it("prefixes tool names with '<prefix>/' when params.prefix is given", async () => {
+    it("prefixes tool names with '<prefix>__' when params.prefix is given", async () => {
       // arrange
       mockListTools.mockResolvedValue({
         tools: [{ name: "do_thing", description: "", inputSchema: {} }],
@@ -179,7 +179,7 @@ describe("MCPClient", () => {
       const client = await MCPClient.fromStdio({ command: "npx", prefix: "custom" })
 
       // assert
-      expect(client.tools()[0]?.name).toBe("custom/do_thing")
+      expect(client.tools()[0]?.name).toBe("custom__do_thing")
     })
 
     it("rejects with the SDK error when the subprocess cannot be spawned", async () => {
@@ -253,8 +253,8 @@ describe("MCPClient", () => {
 
       // assert
       expect(client.tools()).toHaveLength(1)
-      expect(client.tools()[0]?.name).toBe("svc/new_tool")
-      expect(client.tools().find(t => t.name === "svc/old_tool")).toBeUndefined()
+      expect(client.tools()[0]?.name).toBe("svc__new_tool")
+      expect(client.tools().find(t => t.name === "svc__old_tool")).toBeUndefined()
     })
 
     it("tools() returns [] when the server exposes no tools", async () => {

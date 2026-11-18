@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -7,9 +8,27 @@ import type { Tool } from "@noetaris/harness-types"
 export interface MCPClientOptions {
   /**
    * Namespace for the tools of this server. `tools()` returns every tool as
-   * `{prefix}/{name}`; `callTool()` accepts that name and the bare name.
+   * `{prefix}{prefixSeparator}{name}`, by default `{prefix}__{name}`;
+   * `callTool()` accepts that name and the bare name.
+   *
+   * A prefixed name longer than 64 characters is shortened to 64: its first
+   * 55 characters, `_`, and 8 hex digits that depend on the whole name. The
+   * prefix is used as given: with letters, digits, `_` and `-` only, and a
+   * server whose tool names have only these, every prefixed name matches
+   * `^[a-zA-Z0-9_-]{1,64}$`, the rule of Anthropic and OpenAI for tool names.
    */
   prefix?: string
+  /**
+   * What stands between `prefix` and the tool name. Default: `"__"`.
+   *
+   * One or more of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`, or exactly
+   * `"/"`. Names with `"/"` are not accepted by Anthropic, OpenAI and Gemini.
+   * Has no effect without `prefix`.
+   *
+   * Any other value makes `MCPClient.fromHttp()` and `MCPClient.fromStdio()`
+   * reject with a `TypeError` before they connect.
+   */
+  prefixSeparator?: string
   rediscover?: "per-session"
 }
 
@@ -48,12 +67,58 @@ export class MCPToolNotFoundError extends Error {
 }
 
 /**
- * The name under which a client with `prefix` lists the server tool `name`.
- * Nothing else knows how a prefix and a tool name are joined: a call is
- * resolved by looking the name up among the names built here.
+ * Thrown by `MCPClient.discover()`, and by what calls it, when two tools of one
+ * server would be listed under the same name: the shortened form of a prefixed
+ * name longer than 64 characters is also the prefixed name of another tool.
+ * The client keeps its last tool listing.
  */
-function prefixedToolName(prefix: string | undefined, name: string): string {
-  return prefix !== undefined ? `${prefix}/${name}` : name
+export class MCPToolNameCollisionError extends Error {
+  /** The name both tools would be listed under. */
+  readonly toolName: string
+  /** The names of the two tools on the server, in the order the server listed them. */
+  readonly serverToolNames: [string, string]
+  constructor(toolName: string, serverToolNames: [string, string]) {
+    super(`two tools of one MCP server would both be listed as "${toolName}": "${serverToolNames[0]}" and "${serverToolNames[1]}"`)
+    this.name = "MCPToolNameCollisionError"
+    this.toolName = toolName
+    this.serverToolNames = serverToolNames
+  }
+}
+
+const DEFAULT_PREFIX_SEPARATOR = "__"
+const MAX_PREFIXED_NAME_LENGTH = 64
+const NAME_HASH_LENGTH = 8
+
+/**
+ * Says what is wrong with a `prefixSeparator` value; `undefined` when it is valid.
+ */
+export function prefixSeparatorProblem(value: unknown): string | undefined {
+  if (value === undefined || value === "/") return undefined
+  if (typeof value === "string" && /^[a-zA-Z0-9_-]+$/.test(value)) return undefined
+  return `prefixSeparator must be "/" or one or more of the characters a-z, A-Z, 0-9, "_" and "-": got ${JSON.stringify(value) ?? String(value)}`
+}
+
+/**
+ * True when two sets of options give the tools of a server the same names.
+ */
+export function sameToolNaming(a: MCPClientOptions, b: MCPClientOptions): boolean {
+  if (a.prefix !== b.prefix) return false
+  return a.prefix === undefined
+    || (a.prefixSeparator ?? DEFAULT_PREFIX_SEPARATOR) === (b.prefixSeparator ?? DEFAULT_PREFIX_SEPARATOR)
+}
+
+/**
+ * The name under which a client with these options lists the server tool
+ * `name`. Nothing else knows how a prefix and a tool name are joined: a call
+ * is resolved by looking the name up among the names built here.
+ */
+function listedToolName(options: MCPClientOptions, name: string): string {
+  if (options.prefix === undefined) return name
+  const full = `${options.prefix}${options.prefixSeparator ?? DEFAULT_PREFIX_SEPARATOR}${name}`
+  if (full.length <= MAX_PREFIXED_NAME_LENGTH) return full
+  // the hash of the whole name keeps two long names apart that start alike
+  const hash = createHash("sha256").update(full).digest("hex").slice(0, NAME_HASH_LENGTH)
+  return `${full.slice(0, MAX_PREFIXED_NAME_LENGTH - NAME_HASH_LENGTH - 1)}_${hash}`
 }
 
 export class MCPClient {
@@ -76,6 +141,8 @@ export class MCPClient {
     url?: string,
     command?: string,
   ) {
+    const problem = prefixSeparatorProblem(options.prefixSeparator)
+    if (problem !== undefined) throw new TypeError(problem)
     this.transportKind = transportKind
     this.options = options
     this.url = url
@@ -109,9 +176,11 @@ export class MCPClient {
    * Asks the server for its tool list and replaces the cached one. Follows the
    * pages of the listing to the end; a cursor the server already gave ends the
    * listing with the tools received so far.
+   *
+   * @throws MCPToolNameCollisionError when two tools would get the same name;
+   * the cached list stays as it was.
    */
   async discover(): Promise<void> {
-    const prefix = this.options.prefix
     const serverNames = new Map<string, string>()
     const tools = new Map<string, Tool>() // by name: a page sent twice adds nothing
     const seenCursors = new Set<string>()
@@ -119,7 +188,9 @@ export class MCPClient {
     do {
       const page = await this.sdk.listTools(cursor !== undefined ? { cursor } : undefined)
       for (const t of page.tools) {
-        const name = prefixedToolName(prefix, t.name)
+        const name = listedToolName(this.options, t.name)
+        const other = serverNames.get(name)
+        if (other !== undefined && other !== t.name) throw new MCPToolNameCollisionError(name, [other, t.name])
         serverNames.set(name, t.name)
         tools.set(name, {
           name,

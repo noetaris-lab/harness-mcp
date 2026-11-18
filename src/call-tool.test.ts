@@ -92,7 +92,7 @@ describe('MCPClient.callTool', () => {
     const server = await startServer({ echo: reply('fs') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    const result = await client.callTool({ name: 'fs/echo', arguments: { message: 'hi' } })
+    const result = await client.callTool({ name: 'fs__echo', arguments: { message: 'hi' } })
 
     expect(server.calls).toEqual([{ name: 'echo', arguments: { message: 'hi' } }])
     expect(text(result)).toBe('fs:{"message":"hi"}')
@@ -133,10 +133,10 @@ describe('MCPClient.callTool', () => {
     const server = await startServer({ echo: reply('fs') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    const attempt = client.callTool({ name: 'search/echo', arguments: {} })
+    const attempt = client.callTool({ name: 'search__echo', arguments: {} })
 
     await expect(attempt).rejects.toBeInstanceOf(MCPToolNotFoundError)
-    await expect(attempt).rejects.toMatchObject({ name: 'MCPToolNotFoundError', toolName: 'search/echo' })
+    await expect(attempt).rejects.toMatchObject({ name: 'MCPToolNotFoundError', toolName: 'search__echo' })
     expect(server.calls).toEqual([])
   })
 
@@ -149,34 +149,34 @@ describe('MCPClient.callTool', () => {
   })
 
   it('keeps the rest of the name when the tool name itself contains the separator', async () => {
-    const server = await startServer({ 'dir/list': reply('fs') })
+    const server = await startServer({ 'dir__list': reply('fs') })
     const prefixed = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    await prefixed.callTool({ name: 'fs/dir/list' })
-    await prefixed.callTool({ name: 'dir/list' })
+    await prefixed.callTool({ name: 'fs__dir__list' })
+    await prefixed.callTool({ name: 'dir__list' })
 
-    expect(server.calls.map(c => c.name)).toEqual(['dir/list', 'dir/list'])
+    expect(server.calls.map(c => c.name)).toEqual(['dir__list', 'dir__list'])
   })
 
   it('calls a tool whose name contains the separator on a client without a prefix', async () => {
-    const server = await startServer({ 'dir/list': reply('plain') })
+    const server = await startServer({ 'dir__list': reply('plain') })
     const client = await MCPClient.fromHttp(server.url)
 
-    await client.callTool({ name: 'dir/list' })
+    await client.callTool({ name: 'dir__list' })
 
-    expect(server.calls.map(c => c.name)).toEqual(['dir/list'])
+    expect(server.calls.map(c => c.name)).toEqual(['dir__list'])
   })
 
   it('reads a name as the prefixed name first when it is also the bare name of another tool', async () => {
-    const server = await startServer({ read: reply('read'), 'fs/read': reply('nested') })
+    const server = await startServer({ read: reply('read'), 'fs__read': reply('nested') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    const short = await client.callTool({ name: 'fs/read' })
-    const long = await client.callTool({ name: 'fs/fs/read' })
+    const short = await client.callTool({ name: 'fs__read' })
+    const long = await client.callTool({ name: 'fs__fs__read' })
 
     expect(text(short)).toBe('read:null')
     expect(text(long)).toBe('nested:null')
-    expect(server.calls.map(c => c.name)).toEqual(['read', 'fs/read'])
+    expect(server.calls.map(c => c.name)).toEqual(['read', 'fs__read'])
   })
 
   it('lists the tools again once and calls a tool the server added after the last listing', async () => {
@@ -184,18 +184,18 @@ describe('MCPClient.callTool', () => {
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
     server.tools.set('added', reply('new'))
 
-    const result = await client.callTool({ name: 'fs/added', arguments: { a: 1 } })
+    const result = await client.callTool({ name: 'fs__added', arguments: { a: 1 } })
 
     expect(text(result)).toBe('new:{"a":1}')
     expect(server.listCount()).toBe(2)
-    expect(client.tools().map(t => t.name)).toEqual(['fs/echo', 'fs/added'])
+    expect(client.tools().map(t => t.name)).toEqual(['fs__echo', 'fs__added'])
   })
 
   it('lists the tools again exactly once before it rejects an unknown name', async () => {
     const server = await startServer({ echo: reply('fs') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    await expect(client.callTool({ name: 'fs/missing' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
+    await expect(client.callTool({ name: 'fs__missing' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
 
     expect(server.listCount()).toBe(2)
     expect(server.calls).toEqual([])
@@ -205,7 +205,7 @@ describe('MCPClient.callTool', () => {
     const server = await startServer({ echo: reply('fs') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    await client.callTool({ name: 'fs/echo' })
+    await client.callTool({ name: 'fs__echo' })
     await client.callTool({ name: 'echo' })
 
     expect(server.listCount()).toBe(1)
@@ -216,7 +216,7 @@ describe('MCPClient.callTool', () => {
     const server = await startServer({ write: () => failing })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    const result = await client.callTool({ name: 'fs/write', arguments: {} })
+    const result = await client.callTool({ name: 'fs__write', arguments: {} })
 
     expect(result).toEqual(failing)
   })
@@ -225,7 +225,7 @@ describe('MCPClient.callTool', () => {
     const server = await startServer({ ping: reply('fs') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
-    const result = await client.callTool({ name: 'fs/ping' })
+    const result = await client.callTool({ name: 'fs__ping' })
 
     expect(server.calls).toEqual([{ name: 'ping', arguments: undefined }])
     expect(text(result)).toBe('fs:null')
@@ -236,7 +236,7 @@ describe('MCPClient.callTool', () => {
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
     await client.disconnect()
 
-    await expect(client.callTool({ name: 'fs/echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
+    await expect(client.callTool({ name: 'fs__echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
     expect(server.calls).toEqual([])
   })
 
@@ -249,7 +249,7 @@ describe('a server that lists its tools in pages', () => {
 
     const client = await MCPClient.fromHttp(server.url, { prefix: 'p' })
 
-    expect(client.tools().map(t => t.name)).toEqual(['p/one', 'p/two', 'p/three'])
+    expect(client.tools().map(t => t.name)).toEqual(['p__one', 'p__two', 'p__three'])
     expect(server.listCount()).toBe(3)
   })
 
@@ -257,7 +257,7 @@ describe('a server that lists its tools in pages', () => {
     const server = await startServer({ one: reply('1'), two: reply('2'), three: reply('3') }, { pageSize: 2 })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'p' })
 
-    const prefixed = await client.callTool({ name: 'p/three' })
+    const prefixed = await client.callTool({ name: 'p__three' })
     const bare = await client.callTool({ name: 'three' })
 
     expect(text(prefixed)).toBe('3:null')
@@ -269,9 +269,9 @@ describe('a server that lists its tools in pages', () => {
     const server = await startServer({ one: reply('1'), two: reply('2'), three: reply('3') }, { pageSize: 2 })
     const manager = new MCPManager([await MCPClient.fromHttp(server.url, { prefix: 'p' })])
 
-    const result = await manager.callTool({ name: 'p/three', arguments: { x: 1 } })
+    const result = await manager.callTool({ name: 'p__three', arguments: { x: 1 } })
 
-    expect(manager.tools().map(t => t.name)).toEqual(['p/one', 'p/two', 'p/three'])
+    expect(manager.tools().map(t => t.name)).toEqual(['p__one', 'p__two', 'p__three'])
     expect(text(result)).toBe('3:{"x":1}')
   })
 
@@ -298,10 +298,10 @@ describe('MCPManager.callTool', () => {
 
     const removal = manager.removeServer(serverA.url)
     const tools = manager.tools().map(t => t.name)
-    const result = await manager.callTool({ name: 'b/echo' })
+    const result = await manager.callTool({ name: 'b__echo' })
     await removal
 
-    expect(tools).toEqual(['b/echo'])
+    expect(tools).toEqual(['b__echo'])
     expect(text(result)).toBe('B:null')
   })
 
@@ -313,8 +313,8 @@ describe('MCPManager.callTool', () => {
       await MCPClient.fromHttp(serverB.url, { prefix: 'b' }),
     ])
 
-    const fromA = await manager.callTool({ name: 'a/echo', arguments: { message: 'one' } })
-    const fromB = await manager.callTool({ name: 'b/echo', arguments: { message: 'two' } })
+    const fromA = await manager.callTool({ name: 'a__echo', arguments: { message: 'one' } })
+    const fromB = await manager.callTool({ name: 'b__echo', arguments: { message: 'two' } })
 
     expect(text(fromA)).toBe('A:{"message":"one"}')
     expect(text(fromB)).toBe('B:{"message":"two"}')
@@ -337,7 +337,7 @@ describe('MCPManager.callTool', () => {
       answers.push(text(await manager.callTool({ name: tool.name })))
     }
 
-    expect(manager.tools().map(t => t.name)).toEqual(['a/echo', 'a/dir/list', 'b/echo', 'plain'])
+    expect(manager.tools().map(t => t.name)).toEqual(['a__echo', 'a__dir/list', 'b__echo', 'plain'])
     expect(answers).toEqual(['A:null', 'A:null', 'B:null', 'C:null'])
     expect(serverA.calls.map(c => c.name)).toEqual(['echo', 'dir/list'])
   })
@@ -348,8 +348,8 @@ describe('MCPManager.callTool', () => {
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
     const manager = new MCPManager([client])
 
-    const viaManager = await manager.callTool({ name: 'fs/write', arguments: { path: '/x' } })
-    const viaClient = await client.callTool({ name: 'fs/write', arguments: { path: '/x' } })
+    const viaManager = await manager.callTool({ name: 'fs__write', arguments: { path: '/x' } })
+    const viaClient = await client.callTool({ name: 'fs__write', arguments: { path: '/x' } })
 
     expect(viaManager).toEqual(failing)
     expect(viaManager).toEqual(viaClient)
@@ -359,10 +359,10 @@ describe('MCPManager.callTool', () => {
     const serverA = await startServer({ echo: reply('A') })
     const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' })])
 
-    const attempt = manager.callTool({ name: 'nope/echo', arguments: {} })
+    const attempt = manager.callTool({ name: 'nope__echo', arguments: {} })
 
     await expect(attempt).rejects.toBeInstanceOf(MCPToolNotFoundError)
-    await expect(attempt).rejects.toMatchObject({ toolName: 'nope/echo' })
+    await expect(attempt).rejects.toMatchObject({ toolName: 'nope__echo' })
     expect(serverA.calls).toEqual([])
   })
 
@@ -428,10 +428,10 @@ describe('MCPManager.callTool', () => {
     ])
     serverB.tools.set('added', reply('new'))
 
-    const result = await manager.callTool({ name: 'b/added' })
+    const result = await manager.callTool({ name: 'b__added' })
 
     expect(text(result)).toBe('new:null')
-    expect(manager.tools().map(t => t.name)).toContain('b/added')
+    expect(manager.tools().map(t => t.name)).toContain('b__added')
   })
 
   it('lists the tools of every server again exactly once before it rejects an unknown name', async () => {
@@ -442,7 +442,7 @@ describe('MCPManager.callTool', () => {
       await MCPClient.fromHttp(serverB.url, { prefix: 'b' }),
     ])
 
-    await expect(manager.callTool({ name: 'a/missing' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
+    await expect(manager.callTool({ name: 'a__missing' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
 
     expect(serverA.listCount()).toBe(2)
     expect(serverB.listCount()).toBe(2)
@@ -452,7 +452,7 @@ describe('MCPManager.callTool', () => {
     const serverA = await startServer({ echo: reply('A') })
     const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' })])
 
-    await manager.callTool({ name: 'a/echo' })
+    await manager.callTool({ name: 'a__echo' })
 
     expect(serverA.listCount()).toBe(1)
   })
@@ -462,7 +462,7 @@ describe('MCPManager.callTool', () => {
     const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' })])
     serverA.tools.delete('echo')
 
-    await expect(manager.callTool({ name: 'a/echo' })).rejects.toBeInstanceOf(McpError)
+    await expect(manager.callTool({ name: 'a__echo' })).rejects.toBeInstanceOf(McpError)
   })
 
   it('throws MCPNotConnectedError when a client of the pool is disconnected, like tools()', async () => {
@@ -472,8 +472,8 @@ describe('MCPManager.callTool', () => {
     const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' }), clientB])
     await clientB.disconnect()
 
-    await expect(manager.callTool({ name: 'b/echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
-    await expect(manager.callTool({ name: 'a/echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
+    await expect(manager.callTool({ name: 'b__echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
+    await expect(manager.callTool({ name: 'a__echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
     expect(() => manager.tools()).toThrow(MCPNotConnectedError)
   })
 
@@ -483,11 +483,11 @@ describe('MCPManager.callTool', () => {
     const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' })])
 
     await manager.addServer({ url: serverB.url, prefix: 'b' })
-    const added = await manager.callTool({ name: 'b/echo' })
+    const added = await manager.callTool({ name: 'b__echo' })
     await manager.removeServer(serverA.url)
 
     expect(text(added)).toBe('B:null')
-    await expect(manager.callTool({ name: 'a/echo' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
+    await expect(manager.callTool({ name: 'a__echo' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
     expect(serverA.calls).toEqual([])
   })
 
@@ -501,7 +501,7 @@ describe('MCPManager.callTool', () => {
 
     const results = await Promise.all(
       Array.from({ length: 10 }, (_, i) =>
-        manager.callTool({ name: i % 2 === 0 ? 'a/echo' : 'b/echo', arguments: { i } })),
+        manager.callTool({ name: i % 2 === 0 ? 'a__echo' : 'b__echo', arguments: { i } })),
     )
 
     expect(results.map(text)).toEqual(

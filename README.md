@@ -62,7 +62,7 @@ async function runTools(llm: LLM, messages: Message[]): Promise<Message[]> {
   const response = await llm.invoke(messages, { tools: manager.tools() })
   const results: Message[] = []
   for (const toolCall of response.toolCalls) {
-    // toolCall.name is a full name such as "search/query" or "docs/query"
+    // toolCall.name is a full name such as "search__query" or "docs__query"
     const result = await manager.callTool({
       name: toolCall.name,
       arguments: toolCall.input as Record<string, unknown>,
@@ -76,20 +76,39 @@ async function runTools(llm: LLM, messages: Message[]): Promise<Message[]> {
 
 Both servers above may have a tool named `query`: the prefix keeps the two apart, in the tool list and in the call.
 
+### Tool names
+
+A client without a `prefix` lists every tool under the name the server gives it. A client with a `prefix` lists it as `{prefix}{prefixSeparator}{name}`:
+
+| `prefix` | `prefixSeparator` | Server tool | Name in `tools()` |
+|----------|-------------------|-------------|-------------------|
+| none | any | `query` | `query` |
+| `search` | not set (default `"__"`) | `query` | `search__query` |
+| `search` | `"-"` | `query` | `search-query` |
+| `search` | `"/"` | `query` | `search/query` |
+
+- Anthropic and OpenAI accept only tool names that match `^[a-zA-Z0-9_-]{1,64}$`. With the default separator, a prefix of letters, digits, `_` and `-`, and a server whose own tool names follow the same rule, every prefixed name matches it.
+- `prefixSeparator` is one or more of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`, or exactly `"/"`. Any other value is rejected: `MCPClient.fromHttp()`, `MCPClient.fromStdio()` and `manager.addServer()` reject with a `TypeError` before they connect, and a config file with such a value is rejected with `MCPConfigParseError`.
+- `"/"` gives names such as `search/query`. Anthropic, OpenAI and Gemini do not accept them; use it only with a model provider that takes such names, or while code that depends on these names is being changed.
+- **A prefixed name is at most 64 characters.** A longer one is shortened to exactly 64: the first 55 characters of the full name, then `_`, then 8 hex digits computed from the full name. The shortened name is the same on every listing and in every process, two long names that start alike get different endings, and `callTool()` accepts the shortened name (not the full one). This holds for every separator.
+- The `prefix` and the server's tool names are used as given. A prefix or a tool name with other characters (a dot, a space, a slash) gives a name the providers above reject; a client without a prefix does not shorten a tool name of more than 64 characters.
+- In the unlikely case that a shortened name is also the prefixed name of another tool of the same server, the listing fails with `MCPToolNameCollisionError` instead of hiding one of the two.
+- Take the names from `tools()` and pass the `name` of a tool call back to `callTool()`. Do not build or split names by hand.
+
 ### Names `callTool` accepts
 
 | Called on | Name | Result |
 |-----------|------|--------|
-| `MCPManager` | full name from `manager.tools()` (`search/query`; `query` for a client without a prefix) | call goes to the client that lists it |
+| `MCPManager` | full name from `manager.tools()` (`search__query`; `query` for a client without a prefix) | call goes to the client that lists it |
 | `MCPManager` | bare name of a tool on a client with a prefix (`query`) | rejects with `MCPToolNotFoundError` |
-| `MCPManager` | name that no client lists (`nope/query`) | rejects with `MCPToolNotFoundError` |
-| `MCPClient` | its own prefixed name (`search/query`) | prefix removed, server receives `query` |
+| `MCPManager` | name that no client lists (`nope__query`, or `search/query` when the separator is `"__"`) | rejects with `MCPToolNotFoundError` |
+| `MCPClient` | its own prefixed name (`search__query`) | prefix removed, server receives `query` |
 | `MCPClient` | bare name (`query`) | server receives `query` |
-| `MCPClient` | name with the prefix of another client (`docs/query`) | rejects with `MCPToolNotFoundError` |
+| `MCPClient` | name with the prefix of another client (`docs__query`) | rejects with `MCPToolNotFoundError` |
 
 - The manager does not guess an owner for a bare name, since several servers may have it. Use the full name.
-- When two clients list the same full name (for example two clients without a prefix), `manager.tools()` returns the tool of the later client and `manager.callTool()` calls that client.
-- A name is matched against the listed names as a whole; it is never split. A tool whose own name contains `/` works with and without a prefix.
+- When two clients list the same full name (for example two clients without a prefix, or prefix `a` with tool `b__c` next to prefix `a__b` with tool `c`), `manager.tools()` returns the tool of the later client and `manager.callTool()` calls that client.
+- A name is matched against the listed names as a whole; it is never split. A tool whose own name contains the separator, and a prefix that contains it, work.
 - A name from the last tool listing costs no extra round trip. An unknown name costs one `tools/list` per client (one client for `client.callTool()`, every client of the pool for `manager.callTool()`) and replaces the cached listing that `tools()` returns.
 - A name that is not in the last tool listing makes the client (or every client of the manager) list its tools once more. If the name is still unknown, the call rejects with `MCPToolNotFoundError` and nothing is sent to a server.
 
@@ -105,14 +124,15 @@ Connects to an MCP server over Streamable HTTP and discovers its tools.
 
 ```typescript
 const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
-  prefix: 'search',     // optional: prefix all tool names with "search/"
+  prefix: 'search',     // optional: list all tools as "search__<name>"
   rediscover: 'per-session', // optional: re-run tool discovery on each harness session start
 })
 ```
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `prefix` | `string` | Prepended to all tool names as `{prefix}/{name}`. Useful to namespace tools from different servers. `callTool()` accepts the prefixed name and the bare name. |
+| `prefix` | `string` | Prepended to all tool names as `{prefix}__{name}`. Useful to namespace tools from different servers. `callTool()` accepts the prefixed name and the bare name. A prefixed name is at most 64 characters; see [Tool names](#tool-names). |
+| `prefixSeparator` | `string` | What stands between the prefix and the tool name. Default `"__"`. One or more of `a-z`, `A-Z`, `0-9`, `_`, `-`, or exactly `"/"`; any other value rejects with a `TypeError`. No effect without `prefix`. |
 | `rediscover` | `"per-session"` | Re-discovers tools at the start of each harness run (via `bindObserver`). Omit for static tool lists. |
 
 #### `MCPClient.fromStdio(params): Promise<MCPClient>`
@@ -134,6 +154,7 @@ const client = await MCPClient.fromStdio({
 | `args` | `string[]` | Arguments passed to the command. |
 | `env` | `Record<string, string>` | Environment variables for the subprocess. |
 | `prefix` | `string` | Tool name prefix (same as HTTP). |
+| `prefixSeparator` | `string` | Separator between prefix and tool name (same as HTTP). |
 | `rediscover` | `"per-session"` | Per-session rediscovery (same as HTTP). |
 
 #### `client.tools(): Tool[]`
@@ -142,7 +163,7 @@ Returns the cached tool list from the last `discover()` call.
 
 #### `client.discover(): Promise<void>`
 
-Re-queries the server for its tool list and updates the cache. Called automatically on construction; call manually to refresh. A server that lists its tools in pages is read to the last page; if the server gives a cursor it already gave, the listing ends with the tools received so far.
+Re-queries the server for its tool list and updates the cache. Called automatically on construction; call manually to refresh. A server that lists its tools in pages is read to the last page; if the server gives a cursor it already gave, the listing ends with the tools received so far. Rejects with `MCPToolNameCollisionError` when two tools would get the same name (see [Tool names](#tool-names)); the cache then stays as it was.
 
 #### `client.callTool({ name, arguments? }): Promise<MCPCallToolResult>`
 
@@ -151,8 +172,8 @@ Calls a tool of this server. `name` is a name from `client.tools()` (with the pr
 ```typescript
 const client = await MCPClient.fromHttp('http://localhost:3100/mcp', { prefix: 'search' })
 
-await client.callTool({ name: 'search/query', arguments: { q: 'harness' } }) // prefixed name
-await client.callTool({ name: 'query', arguments: { q: 'harness' } })        // bare name, same call
+await client.callTool({ name: 'search__query', arguments: { q: 'harness' } }) // prefixed name
+await client.callTool({ name: 'query', arguments: { q: 'harness' } })         // bare name, same call
 ```
 
 The result is the MCP tool result:
@@ -193,7 +214,7 @@ Returns the merged tool list across all connected servers. Throws `MCPNotConnect
 Calls a tool on the server that owns it. `name` is the full name as returned by `manager.tools()`; see [Executing a Model's Tool Calls](#executing-a-models-tool-calls) and [Names `callTool` accepts](#names-calltool-accepts).
 
 ```typescript
-const result = await manager.callTool({ name: 'search/query', arguments: { q: 'harness' } })
+const result = await manager.callTool({ name: 'search__query', arguments: { q: 'harness' } })
 if (result.isError) {
   // the tool ran and failed; result.content has the message
 }
@@ -207,7 +228,7 @@ Connects to a new server and adds it to the pool. Accepts the same parameters as
 
 ```typescript
 await manager.addServer({ url: 'http://localhost:3200/mcp', prefix: 'tools' })
-await manager.addServer({ command: 'my-mcp-server', prefix: 'local' })
+await manager.addServer({ command: 'my-mcp-server', prefix: 'local', prefixSeparator: '-' })
 ```
 
 #### `manager.removeServer(key): Promise<void>`
@@ -235,6 +256,8 @@ const stopWatching = await manager.watch('./mcp.config.json', {
 // later
 await stopWatching()
 ```
+
+A reload adds the servers that are new in the file and removes the ones that are gone. A server that is still in the file is connected again only when its tool names change: a different `prefix`, or a different `prefixSeparator` on a server with a prefix.
 
 If a reload fails to add a new server, previously added servers from that reload batch are rolled back before `onError` is called.
 
@@ -273,6 +296,7 @@ interface MCPConfigSchema {
 {
   "servers": [
     { "url": "http://localhost:3100/mcp", "prefix": "search" },
+    { "url": "http://localhost:3200/mcp", "prefix": "docs", "prefixSeparator": "-" },
     {
       "transport": "stdio",
       "command": "npx",
@@ -296,7 +320,7 @@ export default {
 }
 ```
 
-HTTP entries default to `transport: 'http'` and require a `url` field. Stdio entries require `transport: 'stdio'` and a `command` field. Both support optional `prefix` and `rediscover` fields.
+HTTP entries default to `transport: 'http'` and require a `url` field. Stdio entries require `transport: 'stdio'` and a `command` field. Both support optional `prefix`, `prefixSeparator` and `rediscover` fields, with the same meaning as the options of `MCPClient`.
 
 ---
 
@@ -335,6 +359,23 @@ try {
 }
 ```
 
+#### `MCPToolNameCollisionError`
+
+Thrown by `client.discover()` (and so by `MCPClient.fromHttp()`, `MCPClient.fromStdio()`, `manager.addServer()` and a `client.callTool()` that lists the tools again) when two tools of one server would be listed under the same name. This can only happen when the shortened form of a prefixed name longer than 64 characters is also the prefixed name of another tool; see [Tool names](#tool-names). The client keeps its last tool listing.
+
+```typescript
+import { MCPToolNameCollisionError } from '@noetaris/harness-mcp'
+
+try {
+  await client.discover()
+} catch (err) {
+  if (err instanceof MCPToolNameCollisionError) {
+    console.error(err.toolName)        // the name both tools would get
+    console.error(err.serverToolNames) // the two tool names on the server
+  }
+}
+```
+
 #### `MCPNotConnectedError`
 
 Thrown by `tools()` and `callTool()` of a client after `client.disconnect()`, and by the same methods of a manager that still holds such a client.
@@ -365,6 +406,15 @@ import { MCPConfigExtensionError } from '@noetaris/harness-mcp'
 ```
 
 ## Upgrading
+
+### Prefixed tool names use `__` instead of `/`
+
+A client with a `prefix` lists its tools as `{prefix}__{name}` (`search__query`); earlier versions listed `{prefix}/{name}` (`search/query`). Clients without a prefix are not affected.
+
+- Code that takes the names from `tools()` and passes the `name` of a tool call to `callTool()` needs no change.
+- Code that builds, splits or matches names on `/` (`name.startsWith('search/')`, `name.split('/')`), and stored data that holds the former names (saved conversations with tool calls, allow lists, logs, tests), must change to the new names. `callTool({ name: 'search/query' })` now rejects with `MCPToolNotFoundError`.
+- To keep the former names, set `prefixSeparator: '/'` on each client, `addServer()` call and config entry that has a prefix. Anthropic, OpenAI and Gemini do not accept these names.
+- A prefixed name longer than 64 characters is shortened, with any separator; see [Tool names](#tool-names).
 
 ### `callTool` checks the name against the tool listing
 
