@@ -32,9 +32,10 @@ export interface MCPClientOptions {
    */
   prefixSeparator?: string
   /**
-   * `"per-session"` marks the client for `MCPManager.bindObserver()`, which
-   * lists the tools of the marked clients again. Has no effect on a client
-   * that is not in an `MCPManager`.
+   * `"per-session"` marks the client for the observer of
+   * `MCPManager.observer()`, which lists the tools of the marked clients again
+   * when a run starts. Has no effect on a client that is not in an
+   * `MCPManager`.
    */
   rediscover?: "per-session"
 }

@@ -438,7 +438,7 @@ describe('MCPManager', () => {
 
   })
 
-  describe('bindObserver() and re-discovery', () => {
+  describe('observer() and re-discovery', () => {
 
     it('initiates discover() on all clients when manager has rediscover per-session and clients have no per-client rediscover', () => {
       // arrange
@@ -447,7 +447,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient1, stubClient2], { rediscover: 'per-session' })
 
       // act
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
 
       // assert
       expect(stubClient1.discover).toHaveBeenCalledOnce()
@@ -468,7 +468,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient], { rediscover: 'per-session' })
 
       // act
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
       const staleBefore = manager.tools()
 
       toolsMock.mockReturnValue([{ name: 'fresh', description: '', inputSchema: {} }])
@@ -489,7 +489,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient1, stubClient2])
 
       // act
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
 
       // assert
       expect(stubClient1.discover).toHaveBeenCalledOnce()
@@ -502,7 +502,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient], { rediscover: 'per-session' })
 
       // act
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
 
       // assert
       expect(stubClient.discover).toHaveBeenCalledOnce()
@@ -520,7 +520,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient], { rediscover: 'per-session', onRediscoverError })
 
       // act
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
       await Promise.resolve() // let the rejected discover() settle
       await Promise.resolve()
 
@@ -540,7 +540,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient], { rediscover: 'per-session' })
 
       // act — must not throw or produce an unhandled rejection
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
       await Promise.resolve()
       await Promise.resolve()
 
@@ -555,34 +555,70 @@ describe('MCPManager', () => {
       const manager = new MCPManager([stubClient1, stubClient2])
 
       // act
-      manager.bindObserver({})
+      manager.observer().onRunStart({})
 
       // assert
       expect(stubClient1.discover).not.toHaveBeenCalled()
       expect(stubClient2.discover).not.toHaveBeenCalled()
     })
 
-    it('fires discover() even when observer is a NOOP object with no methods', () => {
-      // arrange
+    it('returns an object that fits the Observer of @noetaris/harness', () => {
+      // the parts of RunContext and Observer of @noetaris/harness that matter here, copied
+      interface HarnessRunContext {
+        readonly agentId: string
+        readonly sessionId: string
+        readonly runId: string
+        readonly branchPath?: readonly string[]
+      }
+      interface HarnessObserver {
+        onRunStart?: (ctx: HarnessRunContext) => void
+        onRunEnd?: (ctx: HarnessRunContext, event: { signal: string; durationMs: number; error?: unknown }) => void
+      }
       const stubClient = makeStubClient({ options: {}, tools: [] })
       const manager = new MCPManager([stubClient], { rediscover: 'per-session' })
-      const noopObserver = {}
 
-      // act
-      manager.bindObserver(noopObserver)
+      const observer: HarnessObserver = manager.observer()
+      observer.onRunStart?.({ agentId: 'a', sessionId: 's', runId: 'r' })
 
-      // assert
       expect(stubClient.discover).toHaveBeenCalledOnce()
     })
 
-    it('second bindObserver call initiates a new re-discovery', () => {
+    it('fires no discover() when a fork branch starts', () => {
       // arrange
       const stubClient = makeStubClient({ options: {}, tools: [] })
       const manager = new MCPManager([stubClient], { rediscover: 'per-session' })
 
       // act
-      manager.bindObserver({})
-      manager.bindObserver({})
+      manager.observer().onRunStart({ branchPath: ['left'] })
+
+      // assert
+      expect(stubClient.discover).not.toHaveBeenCalled()
+    })
+
+    it('fires no discover() on a disconnected client', () => {
+      // arrange
+      const live = makeStubClient({ options: {}, tools: [] })
+      const gone = makeStubClient({ options: {}, tools: [] })
+      ;(gone as unknown as { connected: boolean }).connected = false // as: the stub's field is writable
+      const manager = new MCPManager([live, gone], { rediscover: 'per-session' })
+
+      // act
+      manager.observer().onRunStart({})
+
+      // assert
+      expect(live.discover).toHaveBeenCalledOnce()
+      expect(gone.discover).not.toHaveBeenCalled()
+    })
+
+    it('every top-level run start initiates a new re-discovery', () => {
+      // arrange
+      const stubClient = makeStubClient({ options: {}, tools: [] })
+      const manager = new MCPManager([stubClient], { rediscover: 'per-session' })
+
+      // act
+      const observer = manager.observer()
+      observer.onRunStart({})
+      observer.onRunStart({})
 
       // assert
       expect(stubClient.discover).toHaveBeenCalledTimes(2)

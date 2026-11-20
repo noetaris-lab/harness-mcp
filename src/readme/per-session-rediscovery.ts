@@ -5,10 +5,5 @@ export const manager = new MCPManager([await MCPClient.fromHttp('http://localhos
   onRediscoverError: (err) => console.error('MCP tools could not be listed again:', err),
 })
 
-// An Observer of @noetaris/harness. onRunStart fires for a run and for every fork branch
-// of it; only a branch has a branchPath.
-export const rediscoverOnRunStart = {
-  onRunStart: (ctx: { branchPath?: readonly string[] }) => {
-    if (ctx.branchPath === undefined) manager.bindObserver({})
-  },
-}
+// Give it to the agent: createAgent(id, harness, slots, { observer: rediscover })
+export const rediscover = manager.observer()

@@ -138,8 +138,8 @@ describe("README — Executing a Model's Tool Calls", () => {
   })
 })
 
-describe('README — manager.bindObserver', () => {
-  const heading = '#### `manager.bindObserver(observer): void`'
+describe('README — manager.observer', () => {
+  const heading = '#### `manager.observer(): MCPRediscoverObserver`'
   const toolNames = (manager: { tools(): Array<{ name: string }> }): string[] => manager.tools().map(t => t.name)
 
   let server: FakeServer
@@ -162,7 +162,7 @@ describe('README — manager.bindObserver', () => {
     expect(toolNames(snippet.manager)).toEqual(['first'])
     server.tools.add('second')
 
-    snippet.rediscoverOnRunStart.onRunStart({})
+    snippet.rediscover.onRunStart({})
 
     await vi.waitFor(() => expect(toolNames(snippet.manager)).toEqual(['first', 'second']))
   })
@@ -170,7 +170,7 @@ describe('README — manager.bindObserver', () => {
   it('does not list the tools again when a fork branch starts', async () => {
     const before = server.listCount()
 
-    snippet.rediscoverOnRunStart.onRunStart({ branchPath: ['left'] })
+    snippet.rediscover.onRunStart({ branchPath: ['left'] })
     await new Promise(resolve => setTimeout(resolve, 20))
 
     expect(server.listCount()).toBe(before)
@@ -180,7 +180,7 @@ describe('README — manager.bindObserver', () => {
     const before = toolNames(snippet.manager)
     await server.close()
 
-    snippet.rediscoverOnRunStart.onRunStart({})
+    snippet.rediscover.onRunStart({})
 
     await vi.waitFor(() => expect(consoleError).toHaveBeenCalledTimes(1))
     expect(consoleError.mock.calls[0]?.[0]).toBe('MCP tools could not be listed again:')

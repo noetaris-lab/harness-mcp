@@ -128,7 +128,7 @@ Connects to an MCP server over Streamable HTTP and discovers its tools.
 const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
   prefix: 'search',                            // optional: list all tools as "search__<name>"
   headers: { Authorization: 'Bearer <token>' }, // optional: sent with every request to the server
-  rediscover: 'per-session',                   // optional: manager.bindObserver() lists the tools of this client again
+  rediscover: 'per-session',                   // optional: manager.observer() lists the tools of this client again
 })
 ```
 
@@ -137,7 +137,7 @@ const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
 | `prefix` | `string` | Prepended to all tool names as `{prefix}__{name}`. Useful to namespace tools from different servers. `callTool()` accepts the prefixed name and the bare name. 1 to 32 of `a-z`, `A-Z`, `0-9`, `_`, `-`; any other value rejects with a `TypeError`. A prefixed name is at most 64 characters; see [Tool names](#tool-names). |
 | `prefixSeparator` | `string` | What stands between the prefix and the tool name. Default `"__"`. One or more of `a-z`, `A-Z`, `0-9`, `_`, `-`, or exactly `"/"`; any other value rejects with a `TypeError`. No effect without `prefix`. |
 | `headers` | `Record<string, string>` | HTTP headers sent with every request to the server, for example `Authorization`. HTTP only. |
-| `rediscover` | `"per-session"` | Marks the client for [`manager.bindObserver()`](#managerbindobserverobserver-void), which lists its tools again. Nothing happens by itself, and nothing for a client that is not in an `MCPManager`. Omit for a tool list that is read once. |
+| `rediscover` | `"per-session"` | Marks the client for the observer of [`manager.observer()`](#managerobserver-mcprediscoverobserver), which lists its tools again when a run starts. Nothing happens for a client that is not in an `MCPManager`, or without that observer. Omit for a tool list that is read once. |
 
 Rejects with the error of the connection, or of the first tool listing (for example `MCPInvalidToolNameError` or `MCPToolNameCollisionError`). When the connection or the tool listing fails, the connection is closed before the promise rejects; an error of closing is dropped, so the caller gets the first error.
 
@@ -161,7 +161,7 @@ const client = await MCPClient.fromStdio({
 | `env` | `Record<string, string>` | Environment variables for the subprocess. |
 | `prefix` | `string` | Tool name prefix (same as HTTP). |
 | `prefixSeparator` | `string` | Separator between prefix and tool name (same as HTTP). |
-| `rediscover` | `"per-session"` | Marks the client for `manager.bindObserver()` (same as HTTP). |
+| `rediscover` | `"per-session"` | Marks the client for `manager.observer()` (same as HTTP). |
 
 Rejects like `MCPClient.fromHttp()`. When the connection or the first tool listing fails, the connection is closed and the child process has ended before the promise rejects.
 
@@ -216,14 +216,14 @@ Manages a pool of `MCPClient` instances. Tool name conflicts are resolved last-w
 ```typescript
 const manager = new MCPManager([clientA, clientB], {
   rediscover: 'per-session', // applies to all clients that don't set their own rediscover option
-  onRediscoverError: (err) => console.error(err), // a listing started by bindObserver() failed
+  onRediscoverError: (err) => console.error(err), // a listing started by manager.observer() failed
 })
 ```
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `rediscover` | `"per-session"` | Marks every client that does not set its own `rediscover` for [`manager.bindObserver()`](#managerbindobserverobserver-void). |
-| `onRediscoverError` | `(err: Error) => void` | Gets the error when a tool listing started by `bindObserver()` fails. Without it the error is dropped. |
+| `rediscover` | `"per-session"` | Marks every client that does not set its own `rediscover` for [`manager.observer()`](#managerobserver-mcprediscoverobserver). |
+| `onRediscoverError` | `(err: Error) => void` | Gets the error when a tool listing started by the observer of `manager.observer()` fails. Without it the error is dropped. |
 
 #### `manager.tools(): Tool[]`
 
@@ -295,14 +295,9 @@ await stopWatching()
 - When the file watcher itself fails, `onError` gets the error and watching ends.
 - A `.ts`, `.js` or `.mjs` config is reloaded too: every reload imports the file again, under a new URL (the file URL with a query), so Node reads it from disk. Two limits follow from how Node loads modules. Each reload leaves one more copy of the config module in Node's module cache until the process ends: a small amount of memory per reload. And the modules that the config file imports are loaded once per process: a change in one of them is not seen, only a change of the config file itself. A `.json` config has neither limit.
 
-#### `manager.bindObserver(observer): void`
+#### `manager.observer(): MCPRediscoverObserver`
 
-Lists the tools again, in the background, for every client marked with `rediscover: 'per-session'`: by its own option, or by the option of the manager when the client sets none. Other clients keep their list.
-
-- The harness does not call this method. Call it when a run starts, for example from the `onRunStart` hook of an `Observer` of `@noetaris/harness`, as below.
-- The argument is not used; pass `{}`.
-- It returns at once and does not wait for the servers. Until a client has its answer, `tools()` returns its previous list, so a step that reads `manager.tools()` right at the start of a run can still get that list. When the first step needs the new list, call `await client.discover()` on your clients before `agent.run()` instead.
-- When a listing fails, `onRediscoverError` gets the error (the first one, when several clients fail); without that option it is dropped. A client whose listing failed keeps its last list.
+Returns an observer for `@noetaris/harness`. When a run starts, it lists the tools again, in the background, for every client marked with `rediscover: 'per-session'`: by its own option, or by the option of the manager when the client sets none. Other clients keep their list.
 
 ```typescript
 import { MCPClient, MCPManager } from '@noetaris/harness-mcp'
@@ -312,16 +307,15 @@ export const manager = new MCPManager([await MCPClient.fromHttp('http://localhos
   onRediscoverError: (err) => console.error('MCP tools could not be listed again:', err),
 })
 
-// An Observer of @noetaris/harness. onRunStart fires for a run and for every fork branch
-// of it; only a branch has a branchPath.
-export const rediscoverOnRunStart = {
-  onRunStart: (ctx: { branchPath?: readonly string[] }) => {
-    if (ctx.branchPath === undefined) manager.bindObserver({})
-  },
-}
+// Give it to the agent: createAgent(id, harness, slots, { observer: rediscover })
+export const rediscover = manager.observer()
 ```
 
-Give `rediscoverOnRunStart` to the agent as its observer: `createAgent(id, harness, slots, { observer: rediscoverOnRunStart })` for every run of the agent, or `agent.run(input, { observer: rediscoverOnRunStart })` for one run. To use it next to another observer, pass `composeObservers([rediscoverOnRunStart, other])`.
+- Pass it as the observer of the agent: `createAgent(id, harness, slots, { observer: rediscover })` for every run, or `agent.run(input, { observer: rediscover })` for one run. Next to another observer, pass `composeObservers([rediscover, other])`.
+- Only a top-level run lists the tools again. The start of a fork branch does not. A client that was disconnected with `client.disconnect()` is skipped.
+- It does not wait for the servers. Until a client has its answer, `tools()` returns its previous list, so a step that reads `manager.tools()` right at the start of a run can still get that list. When the first step needs the new list, call `await client.discover()` on your clients before `agent.run()` instead.
+- When a listing fails, `onRediscoverError` gets the error (the first one, when several clients fail); without that option it is dropped. A client whose listing failed keeps its last list.
+- The package does not depend on `@noetaris/harness`. The returned object has only `onRunStart`, typed to fit the `Observer` of the harness.
 
 #### `MCPManager.fromConfig(path): Promise<MCPManager>`
 
@@ -480,6 +474,13 @@ import { MCPConfigExtensionError } from '@noetaris/harness-mcp'
 ```
 
 ## Upgrading
+
+### `bindObserver()` is replaced by `observer()`
+
+`manager.bindObserver()` is removed. Nothing in `@noetaris/harness` called it, so `rediscover: 'per-session'` did nothing unless you wired it by hand.
+
+- Pass `manager.observer()` to `createAgent()` or `agent.run()` as the observer. It lists the tools again at the start of each top-level run, and not for a fork branch.
+- Code that called `manager.bindObserver({})` from its own `onRunStart` can drop that observer and use `manager.observer()`.
 
 ### Tool names and prefixes are checked
 

@@ -6,16 +6,16 @@ import { loadMCPConfig } from './mcp-config-loader.js'
 
 export interface MCPManagerOptions {
   /**
-   * `"per-session"` marks every client that does not set its own `rediscover`
-   * for {@link MCPManager.bindObserver}, which lists the tools of the marked
-   * clients again.
+   * `"per-session"` marks every client that does not set its own `rediscover`:
+   * the observer of {@link MCPManager.observer} lists the tools of the marked
+   * clients again when a run starts.
    */
   rediscover?: 'per-session'
   /**
-   * Gets the error when a tool listing started by
-   * {@link MCPManager.bindObserver} fails: the first one, when several clients
-   * fail. `bindObserver` does not wait for the listing, so its caller can not
-   * catch the error. Without this option the error is dropped.
+   * Gets the error when a tool listing started by the observer of
+   * {@link MCPManager.observer} fails: the first one, when several clients
+   * fail. Nothing waits for that listing, so no caller can catch the error.
+   * Without this option the error is dropped.
    */
   onRediscoverError?: (err: Error) => void
 }
@@ -34,14 +34,21 @@ export interface MCPHttpParams extends MCPClientOptions {
   headers?: Record<string, string>
 }
 
-type LocalObserver = {
-  onRunStart?:  (...args: unknown[]) => void
-  onRunEnd?:    (...args: unknown[]) => void
-  onStepStart?: (...args: unknown[]) => void
-  onStepEnd?:   (...args: unknown[]) => void
-  onStepError?: (...args: unknown[]) => void
-  onInterrupt?: (...args: unknown[]) => void
-  onEvent?:     (...args: unknown[]) => void
+/**
+ * What {@link MCPRediscoverObserver.onRunStart} reads of the run context of
+ * `@noetaris/harness`. Only the context of a fork branch has `branchPath`.
+ */
+export interface MCPRunStartContext {
+  readonly branchPath?: readonly string[]
+}
+
+/**
+ * The observer that {@link MCPManager.observer} returns. It fits the
+ * `Observer` of `@noetaris/harness`: pass it to `createAgent()` or
+ * `agent.run()`.
+ */
+export interface MCPRediscoverObserver {
+  onRunStart(ctx: MCPRunStartContext): void
 }
 
 export class MCPServerNotFoundError extends Error {
@@ -210,19 +217,29 @@ export class MCPManager {
   }
 
   /**
-   * Lists the tools again, in the background, for every client marked with
+   * An observer for `@noetaris/harness` that lists the tools again when a
+   * top-level run starts, for every connected client marked with
    * `rediscover: 'per-session'`: by its own option, or by the option of the
-   * manager when the client sets none.
+   * manager when the client sets none. The start of a fork branch is not a
+   * new run and lists nothing.
    *
-   * The harness does not call this method. Call it when a run starts, for
-   * example from the `onRunStart` hook of an `Observer` of `@noetaris/harness`.
-   * The argument is not used.
+   * Pass it to `createAgent()` or `agent.run()` as the observer, or combine
+   * it with others through `composeObservers()`.
    *
-   * Returns at once: until a client has its answer, `tools()` returns its
-   * previous list. A listing that fails goes to
+   * The listing runs in the background: until a client has its answer,
+   * `tools()` returns its previous list. A listing that fails goes to
    * {@link MCPManagerOptions.onRediscoverError}; the client keeps its last list.
    */
-  bindObserver(_observer: LocalObserver): void {
+  observer(): MCPRediscoverObserver {
+    return {
+      onRunStart: (ctx) => {
+        if (ctx.branchPath === undefined) this.rediscoverMarked()
+      },
+    }
+  }
+
+  /** Starts a tool listing of every marked client and does not wait for it. */
+  private rediscoverMarked(): void {
     const applicable = this.connectedClients().filter(c => this.shouldRediscover(c))
     if (applicable.length > 0) {
       // Fire-and-forget rediscovery: catch so a rejecting discover() is routed
