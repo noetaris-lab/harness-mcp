@@ -1,7 +1,7 @@
 import { watch as fsWatch } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Tool } from '@noetaris/harness-types'
-import { MCPClient, MCPToolNotFoundError, connectionDetailsOf, sameToolNaming, type MCPCallToolResult, type MCPClientOptions, type MCPStdioParams } from './mcp-client.js'
+import { MCPClient, MCPToolNotFoundError, connectionDetailsOf, lastToolsOf, sameToolNaming, type MCPCallToolResult, type MCPClientOptions, type MCPStdioParams } from './mcp-client.js'
 import { loadMCPConfig } from './mcp-config-loader.js'
 
 export interface MCPManagerOptions {
@@ -124,14 +124,13 @@ export class MCPManager {
   }
 
   /**
-   * The tools of all clients in one list. When two clients list the same
-   * name, the tool of the later client is returned.
-   *
-   * @throws MCPNotConnectedError when a client of the pool is disconnected.
+   * The tools of all connected clients in one list. When two clients list the
+   * same name, the tool of the later client is returned. A client of the pool
+   * that was disconnected with `disconnect()` is skipped.
    */
   tools(): Tool[] {
     const map = new Map<string, Tool>()
-    for (const client of this.clients) {
+    for (const client of this.connectedClients()) {
       for (const tool of client.tools()) {
         map.set(tool.name, tool)
       }
@@ -149,21 +148,29 @@ export class MCPManager {
    * the call, the one whose tool `tools()` returns.
    *
    * A name that no client lists makes the manager list the tools of every
-   * client once more before it gives up.
+   * connected client once more before it gives up.
+   *
+   * A client of the pool that was disconnected with `disconnect()` is skipped:
+   * calls for the tools of the other clients work.
    *
    * Resolves and rejects like `MCPClient.callTool()` of the owning client.
    *
    * @throws MCPToolNotFoundError when no client lists a tool of that name.
-   * @throws MCPNotConnectedError when a client of the pool is disconnected.
+   * @throws MCPNotConnectedError when no connected client lists the name but a
+   * disconnected client of the pool did in its last listing; the error names
+   * that server.
    */
   async callTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<MCPCallToolResult> {
     let owner = this.ownerOf(params.name)
     if (owner === undefined) {
       // a server that cannot be listed now does not own the name either
-      await Promise.allSettled(this.clients.map(c => c.discover()))
+      await Promise.allSettled(this.connectedClients().map(c => c.discover()))
       owner = this.ownerOf(params.name)
     }
     if (owner === undefined) {
+      const gone = [...this.clients].reverse().find(c => !c.connected && lastToolsOf(c).some(t => t.name === params.name))
+      // a disconnected client rejects with MCPNotConnectedError, which names its server
+      if (gone !== undefined) return gone.callTool(params)
       throw new MCPToolNotFoundError(params.name)
     }
     return owner.callTool(params)
@@ -216,7 +223,7 @@ export class MCPManager {
    * {@link MCPManagerOptions.onRediscoverError}; the client keeps its last list.
    */
   bindObserver(_observer: LocalObserver): void {
-    const applicable = this.clients.filter(c => this.shouldRediscover(c))
+    const applicable = this.connectedClients().filter(c => this.shouldRediscover(c))
     if (applicable.length > 0) {
       // Fire-and-forget rediscovery: catch so a rejecting discover() is routed
       // to onRediscoverError rather than becoming an unhandled promise rejection.
@@ -404,10 +411,15 @@ export class MCPManager {
     return manager
   }
 
-  /** The client whose tool `tools()` returns under `name`: the last one that lists it. */
+  /** The clients of the pool that were not disconnected, in pool order. */
+  private connectedClients(): MCPClient[] {
+    return this.clients.filter(c => c.connected)
+  }
+
+  /** The client whose tool `tools()` returns under `name`: the last connected one that lists it. */
   private ownerOf(name: string): MCPClient | undefined {
     let owner: MCPClient | undefined
-    for (const client of this.clients) {
+    for (const client of this.connectedClients()) {
       if (client.tools().some(t => t.name === name)) owner = client
     }
     return owner

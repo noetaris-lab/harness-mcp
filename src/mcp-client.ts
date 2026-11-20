@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 import type { Tool } from "@noetaris/harness-types"
+import { PACKAGE_VERSION } from "./version.js"
 
 export interface MCPClientOptions {
   /**
@@ -50,10 +51,19 @@ export type MCPCallToolResult = {
   isError?: boolean
 }
 
+/**
+ * Thrown by a client after `disconnect()`, and by `MCPManager.callTool()` for a
+ * tool that only a disconnected client of the pool lists.
+ */
 export class MCPNotConnectedError extends Error {
-  constructor() {
-    super("not connected: client has been disconnected")
+  /** The URL (HTTP) or the command (stdio) of the server. */
+  readonly server: string | undefined
+  constructor(server?: string) {
+    super(server !== undefined
+      ? `not connected: the client of MCP server ${server} has been disconnected`
+      : "not connected: client has been disconnected")
     this.name = "MCPNotConnectedError"
+    this.server = server
   }
 }
 
@@ -93,6 +103,8 @@ export class MCPToolNameCollisionError extends Error {
 }
 
 const DEFAULT_PREFIX_SEPARATOR = "__"
+/** A server that sends more pages than this for one tool listing is taken as broken. */
+export const MAX_TOOL_LIST_PAGES = 1000
 const MAX_PREFIXED_NAME_LENGTH = 64
 const NAME_HASH_LENGTH = 8
 
@@ -137,6 +149,41 @@ export interface MCPConnectionDetails {
 
 const connectionDetails = new WeakMap<MCPClient, MCPConnectionDetails>()
 
+let readLastTools: (client: MCPClient) => Tool[]
+
+/**
+ * The tools of the last listing of a client, also after `disconnect()`, when
+ * `tools()` throws.
+ */
+export function lastToolsOf(client: MCPClient): Tool[] {
+  return readLastTools(client)
+}
+
+/**
+ * Connects `sdk` over `transport`. When that fails, the transport is closed
+ * before the returned promise rejects: a stdio child process has ended by then.
+ */
+async function connectOrClose(sdk: Client, transport: Transport): Promise<void> {
+  // the SDK starts a close of its own on a failed handshake and does not wait for it: keep that one
+  const close = transport.close.bind(transport)
+  let firstClose: Promise<void> | undefined
+  transport.close = () => {
+    const closing = Promise.resolve().then(close)
+    firstClose ??= closing
+    return closing
+  }
+  try {
+    await sdk.connect(transport)
+  } catch (err) {
+    try {
+      await (firstClose ?? transport.close())
+    } catch {
+      // the caller gets the error of the connection
+    }
+    throw err
+  }
+}
+
 /**
  * The headers (HTTP) or the arguments and environment (stdio) a client was
  * created with. Kept apart from the client so that they do not show on it:
@@ -153,12 +200,16 @@ export class MCPClient {
   readonly transportKind: TransportKind
 
   private sdk: Client
+  static {
+    readLastTools = client => client.cachedTools
+  }
+
   private cachedTools: Tool[] = []
   /** Name as listed by `tools()` -> name on the server. */
   private serverNames = new Map<string, string>()
   /** Names on the server, as of the last listing. */
   private bareNames = new Set<string>()
-  private connected = true
+  private open = true
 
   private constructor(
     transportKind: TransportKind,
@@ -172,14 +223,25 @@ export class MCPClient {
     this.options = options
     this.url = url
     this.command = command
-    this.sdk = new Client({ name: "@noetaris/harness-mcp", version: "0.1.0" })
+    this.sdk = new Client({ name: "@noetaris/harness-mcp", version: PACKAGE_VERSION })
+  }
+
+  /** False after `disconnect()`. A server that went away on its own does not make this false. */
+  get connected(): boolean {
+    return this.open
+  }
+
+  /** The URL (HTTP) or the command (stdio) of the server, for error messages. */
+  private get server(): string {
+    return this.url ?? this.command ?? "(unknown)"
   }
 
   /**
    * Connects to an MCP server over Streamable HTTP and lists its tools.
    *
-   * When the first tool listing fails, the connection is closed before the
-   * returned promise rejects; it rejects with the error of the listing.
+   * When the connection or the first tool listing fails, the connection is
+   * closed before the returned promise rejects; it rejects with the error of
+   * the connection or of the listing.
    */
   static async fromHttp(url: string, options: MCPClientOptions & { headers?: Record<string, string> } = {}): Promise<MCPClient> {
     const { headers, ...baseOptions } = options
@@ -190,7 +252,7 @@ export class MCPClient {
       new URL(url),
       headers !== undefined ? { requestInit: { headers } } : undefined,
     )
-    await client.sdk.connect(transport as Transport) // as: StreamableHTTPClientTransport implements Transport but the SDK typings don't extend the base interface directly
+    await connectOrClose(client.sdk, transport as Transport) // as: StreamableHTTPClientTransport implements Transport but the SDK typings don't extend the base interface directly
     await client.firstDiscover()
     return client
   }
@@ -199,9 +261,9 @@ export class MCPClient {
    * Launches `command` as a child process, connects to it over stdio and lists
    * its tools.
    *
-   * When the first tool listing fails, the connection is closed and the child
-   * process has ended before the returned promise rejects; it rejects with the
-   * error of the listing.
+   * When the connection or the first tool listing fails, the connection is
+   * closed and the child process has ended before the returned promise
+   * rejects; it rejects with the error of the connection or of the listing.
    */
   static async fromStdio(params: MCPStdioParams): Promise<MCPClient> {
     const { command, args, env, ...options } = params
@@ -209,7 +271,7 @@ export class MCPClient {
     connectionDetails.set(client, { ...(args !== undefined && { args: [...args] }), ...(env !== undefined && { env: { ...env } }) })
     const stdioParams = { command, ...(args !== undefined && { args }), ...(env !== undefined && { env }) }
     const transport = new StdioClientTransport(stdioParams)
-    await client.sdk.connect(transport as Transport) // as: StdioClientTransport implements Transport but the SDK typings don't extend the base interface directly
+    await connectOrClose(client.sdk, transport as Transport) // as: StdioClientTransport implements Transport but the SDK typings don't extend the base interface directly
     await client.firstDiscover()
     return client
   }
@@ -229,15 +291,26 @@ export class MCPClient {
    * pages of the listing to the end; a cursor the server already gave ends the
    * listing with the tools received so far.
    *
+   * @throws MCPNotConnectedError after `disconnect()`.
    * @throws MCPToolNameCollisionError when two tools would get the same name;
    * the cached list stays as it was.
+   * @throws Error when the server sends more than {@link MAX_TOOL_LIST_PAGES}
+   * pages; the cached list stays as it was.
    */
   async discover(): Promise<void> {
+    if (!this.open) {
+      throw new MCPNotConnectedError(this.server)
+    }
     const serverNames = new Map<string, string>()
     const tools = new Map<string, Tool>() // by name: a page sent twice adds nothing
     const seenCursors = new Set<string>()
     let cursor: string | undefined
+    let pages = 0
     do {
+      if (pages === MAX_TOOL_LIST_PAGES) {
+        throw new Error(`MCP server ${this.server} sent more than ${MAX_TOOL_LIST_PAGES} pages of tools, each with a new cursor`)
+      }
+      pages++
       const page = await this.sdk.listTools(cursor !== undefined ? { cursor } : undefined)
       for (const t of page.tools) {
         const name = listedToolName(this.options, t.name)
@@ -264,8 +337,8 @@ export class MCPClient {
    * @throws MCPNotConnectedError after `disconnect()`.
    */
   tools(): Tool[] {
-    if (!this.connected) {
-      throw new MCPNotConnectedError()
+    if (!this.open) {
+      throw new MCPNotConnectedError(this.server)
     }
     return this.cachedTools
   }
@@ -288,8 +361,8 @@ export class MCPClient {
    * for example a name with the prefix of another client.
    */
   async callTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<MCPCallToolResult> {
-    if (!this.connected) {
-      throw new MCPNotConnectedError()
+    if (!this.open) {
+      throw new MCPNotConnectedError(this.server)
     }
     let serverName = this.serverToolName(params.name)
     if (serverName === undefined) {
@@ -308,7 +381,7 @@ export class MCPClient {
   }
 
   async disconnect(): Promise<void> {
-    this.connected = false
+    this.open = false
     await this.sdk.close()
   }
 }

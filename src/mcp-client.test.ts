@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { MCPClient } from "./mcp-client.js"
+import { PACKAGE_VERSION } from "./version.js"
 
 // Mocks are declared at module scope; individual test groups override as needed
 let mockConnect = vi.fn().mockResolvedValue(undefined)
@@ -7,9 +8,11 @@ let mockClose = vi.fn().mockResolvedValue(undefined)
 let mockListTools = vi.fn().mockResolvedValue({ tools: [] })
 let stdioCtorSpy = vi.fn()
 let httpCtorSpy = vi.fn()
+let clientCtorSpy = vi.fn()
 
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({
   Client: class {
+    constructor(info: unknown) { clientCtorSpy(info) }
     get connect() { return mockConnect }
     get close() { return mockClose }
     get listTools() { return mockListTools }
@@ -41,6 +44,7 @@ beforeEach(() => {
   mockListTools = vi.fn().mockResolvedValue({ tools: [] })
   stdioCtorSpy = vi.fn()
   httpCtorSpy = vi.fn()
+  clientCtorSpy = vi.fn()
 })
 
 describe("MCPClient", () => {
@@ -109,6 +113,14 @@ describe("MCPClient", () => {
   })
 
   describe("fromHttp — error propagation", () => {
+
+    it("tells the server the name and the version of this package", async () => {
+      // act
+      await MCPClient.fromHttp("http://localhost:3001")
+
+      // assert
+      expect(clientCtorSpy).toHaveBeenCalledWith({ name: "@noetaris/harness-mcp", version: PACKAGE_VERSION })
+    })
 
     it("rejects with the SDK error when the server is unreachable", async () => {
       // arrange

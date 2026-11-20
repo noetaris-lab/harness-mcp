@@ -62,6 +62,7 @@ function makeStubClient(overrides: {
     command: overrides.command,
     options: overrides.options ?? {},
     transportKind: overrides.url !== undefined ? 'http' : 'stdio',
+    connected: true,
     tools: vi.fn().mockReturnValue(overrides.tools ?? []),
     discover: overrides.discoverImpl !== undefined
       ? vi.fn().mockImplementation(overrides.discoverImpl)

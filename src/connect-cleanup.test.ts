@@ -11,6 +11,7 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', async () =>
   (await import('./test-support/fake-mcp-server.js')).httpTransportMock)
 
 const LIST_FAILS_SERVER = fileURLToPath(new URL('./test-support/list-fails-server.mjs', import.meta.url))
+const HANDSHAKE_FAILS_SERVER = fileURLToPath(new URL('./test-support/handshake-fails-server.mjs', import.meta.url))
 
 function isRunning(pid: number): boolean {
   try {
@@ -92,6 +93,17 @@ describe('MCPClient factories — a first tool listing that fails', () => {
       const attempt = MCPClient.fromStdio({ command: process.execPath, args: [LIST_FAILS_SERVER, pidFile] })
 
       await expect(attempt).rejects.toThrow(/tool listing is broken/)
+      pid = Number(readFileSync(pidFile, 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      expect(isRunning(pid)).toBe(false)
+    }, 15_000)
+
+    it('has ended the child process when the connection fails during the handshake', async () => {
+      const pidFile = join(dir, 'pid')
+
+      const attempt = MCPClient.fromStdio({ command: process.execPath, args: [HANDSHAKE_FAILS_SERVER, pidFile] })
+
+      await expect(attempt).rejects.toThrow(/protocol version is not supported/)
       pid = Number(readFileSync(pidFile, 'utf8'))
       expect(pid).toBeGreaterThan(0)
       expect(isRunning(pid)).toBe(false)

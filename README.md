@@ -137,7 +137,7 @@ const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
 | `headers` | `Record<string, string>` | HTTP headers sent with every request to the server, for example `Authorization`. HTTP only. |
 | `rediscover` | `"per-session"` | Marks the client for [`manager.bindObserver()`](#managerbindobserverobserver-void), which lists its tools again. Nothing happens by itself, and nothing for a client that is not in an `MCPManager`. Omit for a tool list that is read once. |
 
-Rejects with the error of the connection, or of the first tool listing (for example `MCPToolNameCollisionError`). When the tool listing fails, the connection is closed before the promise rejects; an error of closing is dropped, so the caller gets the error of the listing.
+Rejects with the error of the connection, or of the first tool listing (for example `MCPToolNameCollisionError`). When the connection or the tool listing fails, the connection is closed before the promise rejects; an error of closing is dropped, so the caller gets the first error.
 
 #### `MCPClient.fromStdio(params): Promise<MCPClient>`
 
@@ -161,7 +161,7 @@ const client = await MCPClient.fromStdio({
 | `prefixSeparator` | `string` | Separator between prefix and tool name (same as HTTP). |
 | `rediscover` | `"per-session"` | Marks the client for `manager.bindObserver()` (same as HTTP). |
 
-Rejects like `MCPClient.fromHttp()`. When the first tool listing fails, the connection is closed and the child process has ended before the promise rejects.
+Rejects like `MCPClient.fromHttp()`. When the connection or the first tool listing fails, the connection is closed and the child process has ended before the promise rejects.
 
 #### `client.tools(): Tool[]`
 
@@ -169,7 +169,9 @@ Returns the cached tool list from the last `discover()` call.
 
 #### `client.discover(): Promise<void>`
 
-Re-queries the server for its tool list and updates the cache. Called automatically on construction; call manually to refresh. A server that lists its tools in pages is read to the last page; if the server gives a cursor it already gave, the listing ends with the tools received so far. Rejects with `MCPToolNameCollisionError` when two tools would get the same name (see [Tool names](#tool-names)); the cache then stays as it was.
+Re-queries the server for its tool list and updates the cache. Called automatically on construction; call manually to refresh. A server that lists its tools in pages is read to the last page; if the server gives a cursor it already gave, the listing ends with the tools received so far.
+
+Rejects with `MCPToolNameCollisionError` when two tools would get the same name (see [Tool names](#tool-names)). Rejects with an `Error` that names the server when the server sends more than 1000 pages, each with a new cursor. Rejects with `MCPNotConnectedError` after `disconnect()`. The cache stays as it was in each case.
 
 #### `client.callTool({ name, arguments? }): Promise<MCPCallToolResult>`
 
@@ -192,6 +194,10 @@ type MCPCallToolResult = {
 ```
 
 A tool that fails on the server usually resolves with `isError: true` and the message in `content`: check it before you use the result. The call rejects with `MCPToolNotFoundError` for an unknown name, with `MCPNotConnectedError` after `disconnect()`, and with the error of the MCP SDK for protocol and transport errors.
+
+#### `client.connected: boolean`
+
+`false` after `client.disconnect()`. A server that crashed or closed the connection on its own does not make it `false`.
 
 #### `client.disconnect(): Promise<void>`
 
@@ -219,7 +225,7 @@ const manager = new MCPManager([clientA, clientB], {
 
 #### `manager.tools(): Tool[]`
 
-Returns the merged tool list across all connected servers. Throws `MCPNotConnectedError` when a client of the pool is disconnected.
+Returns the merged tool list across all connected servers. A client of the pool that was disconnected with `client.disconnect()` is skipped: its tools are not listed.
 
 #### `manager.callTool({ name, arguments? }): Promise<MCPCallToolResult>`
 
@@ -232,7 +238,9 @@ if (result.isError) {
 }
 ```
 
-Resolves and rejects like `client.callTool()` of the owning client. Rejects with `MCPToolNotFoundError` when no client lists the name, and with `MCPNotConnectedError` when a client of the pool is disconnected (as `manager.tools()` does): remove a disconnected client with `removeServer()`.
+Resolves and rejects like `client.callTool()` of the owning client. Rejects with `MCPToolNotFoundError` when no client lists the name.
+
+A client of the pool that was disconnected with `client.disconnect()` is skipped, so calls for the tools of the other servers work. A call that only the disconnected client could serve rejects with `MCPNotConnectedError`; `err.server` is the URL or command of that server. Remove a disconnected client with `removeServer()`.
 
 #### `manager.addServer(params): Promise<void>`
 
@@ -425,7 +433,7 @@ try {
 
 #### `MCPNotConnectedError`
 
-Thrown by `tools()` and `callTool()` of a client after `client.disconnect()`, and by the same methods of a manager that still holds such a client.
+Thrown by `tools()`, `discover()` and `callTool()` of a client after `client.disconnect()`. Thrown by `manager.callTool()` for a tool that only a disconnected client of the pool lists. `err.server` is the URL (HTTP) or the command (stdio) of the server.
 
 #### `MCPConfigParseError`
 
@@ -453,6 +461,14 @@ import { MCPConfigExtensionError } from '@noetaris/harness-mcp'
 ```
 
 ## Upgrading
+
+### A disconnected client no longer stops the pool
+
+`manager.tools()` and `manager.callTool()` skip a client that was disconnected with `client.disconnect()`. Earlier both threw `MCPNotConnectedError` for every name while such a client was in the pool.
+
+- `manager.tools()` does not throw for a disconnected client any more. Its tools are left out.
+- `manager.callTool()` rejects with `MCPNotConnectedError` only for a tool that no connected client lists and the disconnected client did. The error now has `server`.
+- `client.discover()` rejects with `MCPNotConnectedError` after `disconnect()`.
 
 ### Prefixed tool names use `__` instead of `/`
 

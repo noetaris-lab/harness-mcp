@@ -33,6 +33,7 @@ function makeStubClient(overrides: {
     command: overrides.command,
     options: overrides.options ?? {},
     transportKind: overrides.url !== undefined ? 'http' : 'stdio',
+    connected: true,
     tools: vi.fn().mockReturnValue(overrides.tools ?? []),
     discover: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),

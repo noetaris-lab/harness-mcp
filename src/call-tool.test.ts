@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { MCPClient, MCPManager, MCPNotConnectedError, MCPToolNotFoundError } from './index.js'
 import type { MCPCallToolResult } from './index.js'
+import { MAX_TOOL_LIST_PAGES } from './mcp-client.js'
 
 // Each fake server is a real MCP server from the SDK, reached over an in-memory
 // transport. The HTTP transport module is replaced so that MCPClient.fromHttp(url)
@@ -40,6 +41,8 @@ interface FakeServerOptions {
   pageSize?: number
   /** Answer every tools/list request with the first page and the same cursor. */
   repeatCursor?: boolean
+  /** Answer every tools/list request with the first page and a cursor never sent before. */
+  newCursorForever?: boolean
 }
 
 async function startServer(tools: Record<string, ToolHandler>, options: FakeServerOptions = {}): Promise<FakeServer> {
@@ -58,6 +61,7 @@ async function startServer(tools: Record<string, ToolHandler>, options: FakeServ
     const pageSize = options.pageSize
     if (pageSize === undefined) return { tools: all }
     if (options.repeatCursor === true) return { tools: all.slice(0, pageSize), nextCursor: 'again' }
+    if (options.newCursorForever === true) return { tools: all.slice(0, pageSize), nextCursor: `c${listed}` }
     const start = request.params?.cursor !== undefined ? Number(request.params.cursor) : 0
     const end = start + pageSize
     return { tools: all.slice(start, end), ...(end < all.length && { nextCursor: String(end) }) }
@@ -284,6 +288,15 @@ describe('a server that lists its tools in pages', () => {
     expect(server.listCount()).toBe(2)
   })
 
+  it('gives up with an error naming the server when every page has a new cursor', async () => {
+    const server = await startServer({ one: reply('1') }, { pageSize: 1, newCursorForever: true })
+
+    const attempt = MCPClient.fromHttp(server.url)
+
+    await expect(attempt).rejects.toThrow(`MCP server ${server.url} sent more than ${MAX_TOOL_LIST_PAGES} pages`)
+    expect(server.listCount()).toBe(MAX_TOOL_LIST_PAGES)
+  })
+
 })
 
 describe('MCPManager.callTool', () => {
@@ -465,16 +478,57 @@ describe('MCPManager.callTool', () => {
     await expect(manager.callTool({ name: 'a__echo' })).rejects.toBeInstanceOf(McpError)
   })
 
-  it('throws MCPNotConnectedError when a client of the pool is disconnected, like tools()', async () => {
+  it('skips a disconnected client of the pool: the tools of the other clients still work', async () => {
     const serverA = await startServer({ echo: reply('A') })
     const serverB = await startServer({ echo: reply('B') })
     const clientB = await MCPClient.fromHttp(serverB.url, { prefix: 'b' })
     const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' }), clientB])
     await clientB.disconnect()
 
-    await expect(manager.callTool({ name: 'b__echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
-    await expect(manager.callTool({ name: 'a__echo' })).rejects.toBeInstanceOf(MCPNotConnectedError)
-    expect(() => manager.tools()).toThrow(MCPNotConnectedError)
+    const result = await manager.callTool({ name: 'a__echo' })
+
+    expect(text(result)).toBe('A:null')
+    expect(manager.tools().map(t => t.name)).toEqual(['a__echo'])
+  })
+
+  it('rejects with MCPNotConnectedError naming the server for a tool that only a disconnected client lists', async () => {
+    const serverA = await startServer({ echo: reply('A') })
+    const serverB = await startServer({ echo: reply('B') })
+    const clientB = await MCPClient.fromHttp(serverB.url, { prefix: 'b' })
+    const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' }), clientB])
+    await clientB.disconnect()
+
+    const error = await manager.callTool({ name: 'b__echo' }).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(MCPNotConnectedError)
+    expect((error as MCPNotConnectedError).server).toBe(serverB.url)
+    expect((error as Error).message).toContain(serverB.url)
+    expect(serverB.calls).toEqual([])
+  })
+
+  it('calls the connected client when a disconnected later client lists the same name', async () => {
+    const serverA = await startServer({ echo: reply('A') })
+    const serverB = await startServer({ echo: reply('B') })
+    const clientB = await MCPClient.fromHttp(serverB.url)
+    const manager = new MCPManager([await MCPClient.fromHttp(serverA.url), clientB])
+    await clientB.disconnect()
+
+    const result = await manager.callTool({ name: 'echo' })
+
+    expect(text(result)).toBe('A:null')
+  })
+
+  it('does not list the tools of a disconnected client again for an unknown name', async () => {
+    const serverA = await startServer({ echo: reply('A') })
+    const serverB = await startServer({ echo: reply('B') })
+    const clientB = await MCPClient.fromHttp(serverB.url, { prefix: 'b' })
+    const manager = new MCPManager([await MCPClient.fromHttp(serverA.url, { prefix: 'a' }), clientB])
+    await clientB.disconnect()
+
+    await expect(manager.callTool({ name: 'nope' })).rejects.toBeInstanceOf(MCPToolNotFoundError)
+
+    expect(serverA.listCount()).toBe(2)
+    expect(serverB.listCount()).toBe(1)
   })
 
   it('routes to a server added with addServer() and no longer to one removed with removeServer()', async () => {
