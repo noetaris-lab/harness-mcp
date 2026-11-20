@@ -12,11 +12,12 @@ export interface MCPClientOptions {
    * `{prefix}{prefixSeparator}{name}`, by default `{prefix}__{name}`;
    * `callTool()` accepts that name and the bare name.
    *
+   * 1 to 32 of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`. Any other
+   * value makes `MCPClient.fromHttp()` and `MCPClient.fromStdio()` reject with
+   * a `TypeError` before they connect.
+   *
    * A prefixed name longer than 64 characters is shortened to 64: its first
-   * 55 characters, `_`, and 8 hex digits that depend on the whole name. The
-   * prefix is used as given: with letters, digits, `_` and `-` only, and a
-   * server whose tool names have only these, every prefixed name matches
-   * `^[a-zA-Z0-9_-]{1,64}$`, the rule of Anthropic and OpenAI for tool names.
+   * 55 characters, `_`, and 8 hex digits that depend on the whole name.
    */
   prefix?: string
   /**
@@ -82,6 +83,26 @@ export class MCPToolNotFoundError extends Error {
 }
 
 /**
+ * Thrown by `MCPClient.discover()`, and by what calls it, when the server lists
+ * a tool whose name model providers do not accept: the name has a character
+ * other than `a-z`, `A-Z`, `0-9`, `_` and `-`, is empty, or is longer than 64
+ * characters on a client without a prefix. The client keeps its last tool
+ * listing.
+ */
+export class MCPInvalidToolNameError extends Error {
+  /** The URL (HTTP) or the command (stdio) of the server. */
+  readonly server: string
+  /** The name of the tool on the server. */
+  readonly toolName: string
+  constructor(server: string, toolName: string, reason: string) {
+    super(`MCP server ${server} lists a tool named ${JSON.stringify(toolName)}, which model providers do not accept: ${reason}`)
+    this.name = "MCPInvalidToolNameError"
+    this.server = server
+    this.toolName = toolName
+  }
+}
+
+/**
  * Thrown by `MCPClient.discover()`, and by what calls it, when two tools of one
  * server would be listed under the same name. Two different tools get the same
  * name only when at least one of the names is a prefixed name that was shortened
@@ -107,6 +128,31 @@ const DEFAULT_PREFIX_SEPARATOR = "__"
 export const MAX_TOOL_LIST_PAGES = 1000
 const MAX_PREFIXED_NAME_LENGTH = 64
 const NAME_HASH_LENGTH = 8
+
+const MAX_PREFIX_LENGTH = 32
+const SAFE_NAME = /^[a-zA-Z0-9_-]+$/
+
+/**
+ * Says what is wrong with a `prefix` value; `undefined` when it is valid.
+ */
+export function prefixProblem(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === "string" && SAFE_NAME.test(value) && value.length <= MAX_PREFIX_LENGTH) return undefined
+  return `prefix must be 1 to ${MAX_PREFIX_LENGTH} of the characters a-z, A-Z, 0-9, "_" and "-": got ${JSON.stringify(value) ?? String(value)}`
+}
+
+/**
+ * Says why model providers do not accept the server tool name `name` as it
+ * is listed with these options; `undefined` when they accept it. The prefix
+ * and the separator are checked when the client is created; `"/"` as the
+ * separator is the one choice that is let through.
+ */
+function toolNameProblem(options: MCPClientOptions, name: string): string | undefined {
+  if (!SAFE_NAME.test(name)) return "only the characters a-z, A-Z, 0-9, \"_\" and \"-\" are allowed, and at least one"
+  // a prefixed name is shortened to fit
+  if (options.prefix === undefined && name.length > MAX_PREFIXED_NAME_LENGTH) return `it is longer than ${MAX_PREFIXED_NAME_LENGTH} characters`
+  return undefined
+}
 
 /**
  * Says what is wrong with a `prefixSeparator` value; `undefined` when it is valid.
@@ -217,7 +263,7 @@ export class MCPClient {
     url?: string,
     command?: string,
   ) {
-    const problem = prefixSeparatorProblem(options.prefixSeparator)
+    const problem = prefixProblem(options.prefix) ?? prefixSeparatorProblem(options.prefixSeparator)
     if (problem !== undefined) throw new TypeError(problem)
     this.transportKind = transportKind
     this.options = options
@@ -292,6 +338,8 @@ export class MCPClient {
    * listing with the tools received so far.
    *
    * @throws MCPNotConnectedError after `disconnect()`.
+   * @throws MCPInvalidToolNameError when a tool name is not accepted by model
+   * providers; the cached list stays as it was.
    * @throws MCPToolNameCollisionError when two tools would get the same name;
    * the cached list stays as it was.
    * @throws Error when the server sends more than {@link MAX_TOOL_LIST_PAGES}
@@ -313,6 +361,8 @@ export class MCPClient {
       pages++
       const page = await this.sdk.listTools(cursor !== undefined ? { cursor } : undefined)
       for (const t of page.tools) {
+        const nameProblem = toolNameProblem(this.options, t.name)
+        if (nameProblem !== undefined) throw new MCPInvalidToolNameError(this.server, t.name, nameProblem)
         const name = listedToolName(this.options, t.name)
         const other = serverNames.get(name)
         if (other !== undefined && other !== t.name) throw new MCPToolNameCollisionError(name, [other, t.name])

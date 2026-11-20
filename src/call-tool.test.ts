@@ -123,14 +123,14 @@ describe('MCPClient.callTool', () => {
   })
 
   it('accepts every name that tools() returns', async () => {
-    const server = await startServer({ echo: reply('fs'), 'dir/list': reply('fs') })
+    const server = await startServer({ echo: reply('fs'), dir__list: reply('fs') })
     const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
 
     for (const tool of client.tools()) {
       await client.callTool({ name: tool.name })
     }
 
-    expect(server.calls.map(c => c.name)).toEqual(['echo', 'dir/list'])
+    expect(server.calls.map(c => c.name)).toEqual(['echo', 'dir__list'])
   })
 
   it('rejects a name with the prefix of another client and sends nothing to the server', async () => {
@@ -336,7 +336,7 @@ describe('MCPManager.callTool', () => {
   })
 
   it('can call every name that tools() returns', async () => {
-    const serverA = await startServer({ echo: reply('A'), 'dir/list': reply('A') })
+    const serverA = await startServer({ echo: reply('A'), dir__list: reply('A') })
     const serverB = await startServer({ echo: reply('B') })
     const serverC = await startServer({ plain: reply('C') })
     const manager = new MCPManager([
@@ -350,9 +350,9 @@ describe('MCPManager.callTool', () => {
       answers.push(text(await manager.callTool({ name: tool.name })))
     }
 
-    expect(manager.tools().map(t => t.name)).toEqual(['a__echo', 'a__dir/list', 'b__echo', 'plain'])
+    expect(manager.tools().map(t => t.name)).toEqual(['a__echo', 'a__dir__list', 'b__echo', 'plain'])
     expect(answers).toEqual(['A:null', 'A:null', 'B:null', 'C:null'])
-    expect(serverA.calls.map(c => c.name)).toEqual(['echo', 'dir/list'])
+    expect(serverA.calls.map(c => c.name)).toEqual(['echo', 'dir__list'])
   })
 
   it('returns the same result as the owning client', async () => {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { MCPHttpParams } from './mcp-manager.js'
-import { prefixSeparatorProblem, type MCPStdioParams } from './mcp-client.js'
+import { prefixProblem, prefixSeparatorProblem, type MCPStdioParams } from './mcp-client.js'
 
 export interface MCPHttpEntry {
   transport?: 'http'
@@ -69,8 +69,9 @@ function validateEntry(entry: unknown, index: number, configPath: string): MCPHt
   }
 
   // validate shared optional fields
-  if (raw['prefix'] !== undefined && typeof raw['prefix'] !== 'string') {
-    throw new MCPConfigParseError(configPath, `servers[${index}]: prefix must be a string`)
+  const prefixError = prefixProblem(raw['prefix'])
+  if (prefixError !== undefined) {
+    throw new MCPConfigParseError(configPath, `servers[${index}]: ${prefixError}`)
   }
 
   const separatorProblem = prefixSeparatorProblem(raw['prefixSeparator'])
@@ -82,7 +83,7 @@ function validateEntry(entry: unknown, index: number, configPath: string): MCPHt
     throw new MCPConfigParseError(configPath, `servers[${index}]: rediscover must be "per-session"`)
   }
 
-  const prefix = raw['prefix'] as string | undefined // as: validated typeof === 'string' in the guard above
+  const prefix = raw['prefix'] as string | undefined // as: prefixProblem found nothing wrong, so it is a string or absent
   const prefixSeparator = raw['prefixSeparator'] as string | undefined // as: prefixSeparatorProblem found nothing wrong, so it is a string or absent
   const rediscover = raw['rediscover'] as 'per-session' | undefined // as: validated === 'per-session' in the guard above
 

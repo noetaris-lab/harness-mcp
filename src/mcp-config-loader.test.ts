@@ -463,6 +463,25 @@ describe('loadMCPConfig', () => {
       expect(error.detail).toMatch(/prefix/)
     })
 
+    it.each([
+      ['an empty string', ''],
+      ['a dot', 'my.server'],
+      ['33 characters', 'p'.repeat(33)],
+    ])('throws MCPConfigParseError when prefix is %s', async (_label, prefix) => {
+      // arrange
+      const tempPath = writeTempFile('prefix_invalid.json', JSON.stringify({
+        servers: [{ url: 'http://ok.example' }, { url: 'http://x.example', prefix }],
+      }))
+
+      // act
+      const error = await loadMCPConfig(tempPath).catch(e => e)
+
+      // assert
+      expect(error).toBeInstanceOf(MCPConfigParseError)
+      expect(error.detail).toMatch(/servers\[1\]/)
+      expect(error.detail).toMatch(/prefix must be/)
+    })
+
     it('keeps prefixSeparator on an HTTP entry and on a stdio entry', async () => {
       // arrange
       const tempPath = writeTempFile('separator_kept.json', JSON.stringify({

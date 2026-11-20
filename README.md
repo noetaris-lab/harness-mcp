@@ -87,11 +87,13 @@ A client without a `prefix` lists every tool under the name the server gives it.
 | `search` | `"-"` | `query` | `search-query` |
 | `search` | `"/"` | `query` | `search/query` |
 
-- Anthropic and OpenAI accept only tool names that match `^[a-zA-Z0-9_-]{1,64}$`. With the default separator, a prefix of letters, digits, `_` and `-`, and a server whose own tool names follow the same rule, every prefixed name matches it.
+- Model providers accept only tool names made of letters, digits, `_` and `-`. OpenAI allows at most 64 characters (`^[a-zA-Z0-9_-]{1,64}$`). Anthropic now allows 128 (`^[a-zA-Z0-9_-]{1,128}$`). This package keeps every name within 64, the limit that is safe for both.
+- `prefix` is 1 to 32 of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`. Any other value is rejected: `MCPClient.fromHttp()`, `MCPClient.fromStdio()` and `manager.addServer()` reject with a `TypeError` before they connect, and a config file with such a value is rejected with `MCPConfigParseError`.
+- The tool names of the server are checked when the tools are listed. A name with another character (a dot, a slash, a space), an empty name, or a name longer than 64 characters on a client without a prefix makes the listing fail with `MCPInvalidToolNameError`. The error names the server and the tool. Names are never changed to make them fit.
+- So with the default separator, every name in `tools()` matches `^[a-zA-Z0-9_-]{1,64}$`.
 - `prefixSeparator` is one or more of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`, or exactly `"/"`. Any other value is rejected: `MCPClient.fromHttp()`, `MCPClient.fromStdio()` and `manager.addServer()` reject with a `TypeError` before they connect, and a config file with such a value is rejected with `MCPConfigParseError`.
-- `"/"` gives names such as `search/query`. Anthropic, OpenAI and Gemini do not accept them; use it only with a model provider that takes such names, or while code that depends on these names is being changed.
+- `"/"` gives names such as `search/query`. Anthropic, OpenAI and Gemini do not accept them; use it only with a model provider that takes such names, or while code that depends on these names is being changed. It is the one exception to the check above: the `/` between prefix and name is allowed.
 - **A prefixed name is at most 64 characters.** A longer one is shortened to exactly 64: the first 55 characters of the full name, then `_`, then 8 hex digits computed from the full name. The shortened name is the same on every listing and in every process, and `callTool()` accepts the shortened name (not the full one). The 8 hex digits keep long names apart that start alike. This holds for every separator.
-- The `prefix` and the server's tool names are used as given. A prefix or a tool name with other characters (a dot, a space, a slash) gives a name the providers above reject; a client without a prefix does not shorten a tool name of more than 64 characters.
 - When two tools of one server would be listed under the same name, the listing fails with `MCPToolNameCollisionError` instead of hiding one of the two. Two different tools get the same name only when at least one of the names was shortened: the shortened name is also the prefixed name of another tool, or two long names with the same first 55 characters also get the same 8 hex digits. Both cases are unlikely. A server that lists one tool twice is not an error: the tool is listed once.
 - Take the names from `tools()` and pass the `name` of a tool call back to `callTool()`. Do not build or split names by hand.
 
@@ -132,12 +134,12 @@ const client = await MCPClient.fromHttp('http://localhost:3100/mcp', {
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `prefix` | `string` | Prepended to all tool names as `{prefix}__{name}`. Useful to namespace tools from different servers. `callTool()` accepts the prefixed name and the bare name. A prefixed name is at most 64 characters; see [Tool names](#tool-names). |
+| `prefix` | `string` | Prepended to all tool names as `{prefix}__{name}`. Useful to namespace tools from different servers. `callTool()` accepts the prefixed name and the bare name. 1 to 32 of `a-z`, `A-Z`, `0-9`, `_`, `-`; any other value rejects with a `TypeError`. A prefixed name is at most 64 characters; see [Tool names](#tool-names). |
 | `prefixSeparator` | `string` | What stands between the prefix and the tool name. Default `"__"`. One or more of `a-z`, `A-Z`, `0-9`, `_`, `-`, or exactly `"/"`; any other value rejects with a `TypeError`. No effect without `prefix`. |
 | `headers` | `Record<string, string>` | HTTP headers sent with every request to the server, for example `Authorization`. HTTP only. |
 | `rediscover` | `"per-session"` | Marks the client for [`manager.bindObserver()`](#managerbindobserverobserver-void), which lists its tools again. Nothing happens by itself, and nothing for a client that is not in an `MCPManager`. Omit for a tool list that is read once. |
 
-Rejects with the error of the connection, or of the first tool listing (for example `MCPToolNameCollisionError`). When the connection or the tool listing fails, the connection is closed before the promise rejects; an error of closing is dropped, so the caller gets the first error.
+Rejects with the error of the connection, or of the first tool listing (for example `MCPInvalidToolNameError` or `MCPToolNameCollisionError`). When the connection or the tool listing fails, the connection is closed before the promise rejects; an error of closing is dropped, so the caller gets the first error.
 
 #### `MCPClient.fromStdio(params): Promise<MCPClient>`
 
@@ -171,7 +173,7 @@ Returns the cached tool list from the last `discover()` call.
 
 Re-queries the server for its tool list and updates the cache. Called automatically on construction; call manually to refresh. A server that lists its tools in pages is read to the last page; if the server gives a cursor it already gave, the listing ends with the tools received so far.
 
-Rejects with `MCPToolNameCollisionError` when two tools would get the same name (see [Tool names](#tool-names)). Rejects with an `Error` that names the server when the server sends more than 1000 pages, each with a new cursor. Rejects with `MCPNotConnectedError` after `disconnect()`. The cache stays as it was in each case.
+Rejects with `MCPInvalidToolNameError` when the server lists a tool name that model providers do not accept, and with `MCPToolNameCollisionError` when two tools would get the same name (see [Tool names](#tool-names)). Rejects with an `Error` that names the server when the server sends more than 1000 pages, each with a new cursor. Rejects with `MCPNotConnectedError` after `disconnect()`. The cache stays as it was in each case.
 
 #### `client.callTool({ name, arguments? }): Promise<MCPCallToolResult>`
 
@@ -414,6 +416,23 @@ try {
 }
 ```
 
+#### `MCPInvalidToolNameError`
+
+Thrown by `client.discover()` (and so by `MCPClient.fromHttp()`, `MCPClient.fromStdio()`, `manager.addServer()` and a `client.callTool()` that lists the tools again) when the server lists a tool whose name model providers do not accept; see [Tool names](#tool-names). The client keeps its last tool listing.
+
+```typescript
+import { MCPInvalidToolNameError } from '@noetaris/harness-mcp'
+
+try {
+  await client.discover()
+} catch (err) {
+  if (err instanceof MCPInvalidToolNameError) {
+    console.error(err.server)   // URL or command of the server
+    console.error(err.toolName) // the name of the tool on the server
+  }
+}
+```
+
 #### `MCPToolNameCollisionError`
 
 Thrown by `client.discover()` (and so by `MCPClient.fromHttp()`, `MCPClient.fromStdio()`, `manager.addServer()` and a `client.callTool()` that lists the tools again) when two tools of one server would be listed under the same name. Two different tools get the same name only when at least one of the names is a prefixed name that was shortened to 64 characters: it equals the prefixed name of another tool, or the shortened name of another long tool name; see [Tool names](#tool-names). The client keeps its last tool listing.
@@ -461,6 +480,11 @@ import { MCPConfigExtensionError } from '@noetaris/harness-mcp'
 ```
 
 ## Upgrading
+
+### Tool names and prefixes are checked
+
+- A `prefix` must be 1 to 32 of the characters `a-z`, `A-Z`, `0-9`, `_` and `-`. Other values now reject with a `TypeError` (or `MCPConfigParseError` in a config file). Earlier they were used as given.
+- A server tool name with another character, or longer than 64 characters on a client without a prefix, now makes the tool listing fail with `MCPInvalidToolNameError`. Earlier the name was listed as it was, and the model provider rejected the request later without naming the server.
 
 ### A disconnected client no longer stops the pool
 

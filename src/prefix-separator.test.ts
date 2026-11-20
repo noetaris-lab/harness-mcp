@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import * as api from './index.js'
-import { MCPClient, MCPManager, MCPToolNotFoundError } from './index.js'
+import { MCPClient, MCPInvalidToolNameError, MCPManager, MCPToolNotFoundError } from './index.js'
 import type { MCPCallToolResult, MCPClientOptions } from './index.js'
 
 // Each fake server is a real MCP server from the SDK, reached over an in-memory
@@ -112,12 +112,12 @@ describe('prefixed tool names', () => {
   })
 
   it('leaves the names of a client without a prefix as the server gives them', async () => {
-    const server = await startServer('plain', ['echo', 'dir__list', 'dir/list'])
+    const server = await startServer('plain', ['echo', 'dir__list', 'dir-list'])
 
     const plain = await MCPClient.fromHttp(server.url)
     const withOption = await MCPClient.fromHttp((await startServer('plain', ['echo'])).url, { prefixSeparator: '/' })
 
-    expect(names(plain)).toEqual(['echo', 'dir__list', 'dir/list'])
+    expect(names(plain)).toEqual(['echo', 'dir__list', 'dir-list'])
     expect(names(withOption)).toEqual(['echo'])
   })
 
@@ -310,6 +310,90 @@ describe('prefixSeparator values', () => {
 
 })
 
+describe('prefix values', () => {
+
+  it.each([
+    ['an empty string', ''],
+    ['a dot', 'my.server'],
+    ['a slash', 'my/server'],
+    ['a space', 'my server'],
+    ['a non-ASCII letter', 'serveré'],
+    ['33 characters', 'p'.repeat(33)],
+    ['a number', 5],
+    ['null', null],
+  ])('rejects %s with a TypeError before it connects', async (_label, prefix) => {
+    const server = await startServer('fs', ['echo'])
+
+    const attempt = MCPClient.fromHttp(server.url, { prefix } as MCPClientOptions) // as: the invalid values under test are not assignable to the option type
+
+    await expect(attempt).rejects.toBeInstanceOf(TypeError)
+    await expect(attempt).rejects.toThrow(/prefix must be/)
+    expect(server.listCount()).toBe(0)
+  })
+
+  it('accepts 32 characters, digits, "_" and "-"', async () => {
+    const server = await startServer('fs', ['echo'])
+    const prefix = `a-B_9${'p'.repeat(27)}`
+
+    const client = await MCPClient.fromHttp(server.url, { prefix })
+
+    expect(names(client)).toEqual([`${prefix}__echo`])
+  })
+
+  it('rejects an invalid prefix for a stdio client before it starts the command', async () => {
+    const attempt = MCPClient.fromStdio({ command: 'no-such-mcp-server-command', prefix: 'a.b' })
+
+    await expect(attempt).rejects.toBeInstanceOf(TypeError)
+  })
+
+})
+
+describe('tool names model providers do not accept', () => {
+
+  it.each([
+    ['a slash', 'dir/list'],
+    ['a dot', 'dir.list'],
+    ['a space', 'dir list'],
+    ['a colon', 'dir:list'],
+    ['a non-ASCII letter', 'listé'],
+  ])('rejects a tool name with %s, naming the server and the tool', async (_label, toolName) => {
+    const server = await startServer('fs', ['echo', toolName])
+
+    const error = await MCPClient.fromHttp(server.url, { prefix: 'fs' }).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(MCPInvalidToolNameError)
+    expect(error).toMatchObject({ name: 'MCPInvalidToolNameError', server: server.url, toolName })
+    expect((error as Error).message).toContain(server.url)
+    expect((error as Error).message).toContain(JSON.stringify(toolName))
+  })
+
+  it('rejects such a name on a client without a prefix too', async () => {
+    const server = await startServer('plain', ['dir/list'])
+
+    await expect(MCPClient.fromHttp(server.url)).rejects.toBeInstanceOf(MCPInvalidToolNameError)
+  })
+
+  it('keeps the last listing when a later listing has such a name', async () => {
+    const server = await startServer('fs', ['echo'])
+    const client = await MCPClient.fromHttp(server.url, { prefix: 'fs' })
+    server.tools.add('dir/list')
+
+    await expect(client.discover()).rejects.toBeInstanceOf(MCPInvalidToolNameError)
+
+    expect(names(client)).toEqual(['fs__echo'])
+  })
+
+  it('makes manager.addServer reject and adds no server', async () => {
+    const server = await startServer('fs', ['dir.list'])
+    const manager = new MCPManager([])
+
+    await expect(manager.addServer({ url: server.url, prefix: 'fs' })).rejects.toBeInstanceOf(MCPInvalidToolNameError)
+
+    expect(manager.tools()).toEqual([])
+  })
+
+})
+
 describe('prefixed names longer than 64 characters', () => {
 
   // prefix "p" + "__" is 3 characters
@@ -404,9 +488,9 @@ describe('prefixed names longer than 64 characters', () => {
     expect(answers).toEqual([`a:${bare}`, `b:${bare}`])
   })
 
-  it('shortens a long prefix with a short tool name', async () => {
-    const prefix = nameOfLength(70, 'p')
-    const server = await startServer('long', ['echo', 'read'])
+  it('shortens a name made of the longest prefix and a long tool name', async () => {
+    const prefix = nameOfLength(32, 'p')
+    const server = await startServer('long', [nameOfLength(40, 'e'), nameOfLength(40, 'r')])
     const client = await MCPClient.fromHttp(server.url, { prefix })
 
     const listed = names(client)
@@ -414,7 +498,7 @@ describe('prefixed names longer than 64 characters', () => {
 
     expect(listed.map(n => n.length)).toEqual([64, 64])
     expect(new Set(listed).size).toBe(2)
-    expect(server.calls).toEqual(['echo', 'read'])
+    expect(server.calls).toEqual([nameOfLength(40, 'e'), nameOfLength(40, 'r')])
   })
 
   it('applies the limit with prefixSeparator "/" as well', async () => {
@@ -432,13 +516,25 @@ describe('prefixed names longer than 64 characters', () => {
     expect(server.calls).toEqual([over])
   })
 
-  it('leaves a long name of a client without a prefix as the server gives it', async () => {
-    const bare = nameOfLength(80)
+  it('lists a name of exactly 64 characters on a client without a prefix', async () => {
+    const bare = nameOfLength(64)
     const server = await startServer('plain', [bare])
 
     const client = await MCPClient.fromHttp(server.url)
 
     expect(names(client)).toEqual([bare])
+  })
+
+  it('rejects a name longer than 64 characters on a client without a prefix, naming the server and the tool', async () => {
+    const bare = nameOfLength(65)
+    const server = await startServer('plain', [bare])
+
+    const error = await MCPClient.fromHttp(server.url).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(MCPInvalidToolNameError)
+    expect(error).toMatchObject({ server: server.url, toolName: bare })
+    expect((error as Error).message).toContain(server.url)
+    expect((error as Error).message).toContain(bare)
   })
 
   it('rejects the listing with MCPToolNameCollisionError when a shortened name is also the name of another tool', async () => {
