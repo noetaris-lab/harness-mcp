@@ -48,6 +48,6 @@
     "vitest": "^4.1.7"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0"
+    "@modelcontextprotocol/sdk": "^1.32.0"
   }
 }
