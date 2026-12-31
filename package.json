@@ -1,6 +1,7 @@
 {
   "name": "@noetaris/harness-mcp",
   "version": "0.5.0",
+  "license": "MIT",
   "description": "MCP server integration for @noetaris/harness",
   "type": "module",
   "repository": {
